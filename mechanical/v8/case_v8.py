@@ -23,7 +23,10 @@ Usage: python case_v8.py A|B   -> out/v8<a|b>.step (assembly) + out/v8<a|b>_<par
                                   + print/v8<a|b>_<part>.stl (printed parts only, on the bed: housing front down)
 """
 import math
+import struct
 import sys
+from collections import defaultdict
+from itertools import permutations
 from pathlib import Path
 
 from build123d import (Align, Axis, Box, Circle, Color, Compound, Cone, Cylinder, Kind, Location, Plane, Polygon, Pos,
@@ -312,6 +315,45 @@ def _hook(r_face):
     return arm.fuse(extrude(prof, amount=HOOK_W / 2, both=True))
 
 
+# ---------------------------------------------------------------- mesh repair
+def repair_stl(path):
+    """The OCC mesher can use one chord as a diagonal on both faces that meet along a curve (4 triangles on one edge):
+    flip that diagonal on one of them, then assert the binary STL is manifold. No vertex moves."""
+    data = bytearray(Path(path).read_bytes())
+    n = struct.unpack_from("<I", data, 80)[0]
+    tris = [[struct.unpack_from("<3f", data, 96 + 50 * i + 12 * k) for k in range(3)] for i in range(n)]
+
+    def key(p):
+        return tuple(round(c, 4) for c in p)
+
+    def normal(a, b, c):
+        u, v = [b[i] - a[i] for i in range(3)], [c[i] - a[i] for i in range(3)]
+        w = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        length = math.hypot(*w) or 1.0
+        return tuple(x / length for x in w)
+
+    def edge_map():
+        edges = defaultdict(list)                    # edge -> (triangle, start, end, third vertex)
+        for i, t in enumerate(tris):
+            for k in range(3):
+                a, b, c = t[k], t[(k + 1) % 3], t[(k + 2) % 3]
+                edges[frozenset((key(a), key(b)))].append((i, a, b, c))
+        return edges
+
+    for e in [e for e, uses in edge_map().items() if len(uses) == 4]:
+        edges = edge_map()
+        for (i, a, b, c), (j, a2, _, d) in permutations(edges[e], 2):
+            if (key(a2) != key(a) and frozenset((key(c), key(d))) not in edges          # opposite direction, free diagonal
+                    and sum(x * y for x, y in zip(normal(*tris[i]), normal(*tris[j]))) > 0):    # same face
+                for t, new in ((i, [a, d, c]), (j, [d, b, c])):
+                    tris[t] = new
+                    struct.pack_into("<12f", data, 84 + 50 * t, *normal(*new), *new[0], *new[1], *new[2])
+                break
+    bad = sum(len(uses) != 2 for uses in edge_map().values())
+    assert not bad, f"{path}: {bad} non-manifold edges"
+    Path(path).write_bytes(data)
+
+
 # ---------------------------------------------------------------- electronics (envelopes, no vendor STEP: RAM)
 def electronics():
     p = {}
@@ -362,6 +404,7 @@ if __name__ == "__main__":
         bed = Rot(180, 0, 0) * shp if name == "front_housing" else shp
         bed = Pos(0, 0, -bed.bounding_box().min.Z) * bed
         export_stl(bed, str(PRINT / f"{tag}_{name}.stl"), tolerance=0.02, angular_tolerance=0.2)
+        repair_stl(PRINT / f"{tag}_{name}.stl")
     # interference check: printed parts vs everything else
     bad, pre = [], []
     expected = {("front_housing", "display_pcb"), ("front_housing", "motor"), ("back_cover", "carrier_pcb")}
