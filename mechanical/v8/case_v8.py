@@ -7,7 +7,7 @@ B  "boards in the wall": wall only 0.8 outside the board edges (the carrier sits
 
 Both: USB-C swapped for the long HX TYPE-C 16P L10.0 (LCSC C41427495, same pads, +2.65 mm), display header
 pins cut flush behind the carrier, 402030 in a 0.6-floor pocket of the back cover (no tape), motor in the lug
-beyond the tongue tip, display supported at the round end by a spacer arc between the boards.
+beyond the tongue tip, display held at the round end by two snap bumps in the housing (pushed past on insertion).
 
 Retention (nothing floats): crush ribs (0.1 interference) centre the display board and hold the motor; the
 carrier follows the display through the soldered header. Four rigid posts on the solid cover plate (no slots: the
@@ -26,8 +26,9 @@ import math
 import sys
 from pathlib import Path
 
-from build123d import (Align, Box, Circle, Color, Compound, Cone, Cylinder, Kind, Location, Plane, Polygon, Pos,
-                       Rectangle, RectangleRounded, Rot, SlotOverall, export_step, export_stl, extrude, offset)
+from build123d import (Align, Axis, Box, Circle, Color, Compound, Cone, Cylinder, Kind, Location, Plane, Polygon, Pos,
+                       Rectangle, RectangleRounded, Rot, SlotOverall, export_step, export_stl, extrude, offset,
+                       revolve)
 
 V = (sys.argv[1] if len(sys.argv) > 1 else "A").upper()
 OUT = Path(__file__).parent / "out"
@@ -167,6 +168,8 @@ TAB_X, TAB_Z, TAB_L = (BAT[0] / 2 + 0.15, LUG_CAV_HW - FIT), (0.6, 2.0), 1.0
 RIB_IN = 0.1                                # crush-rib interference on the display edge and the motor
 RIM_GAP = 0.1                               # solid cover rim stops short of the carrier back (backstop only)
 POST_IN = 0.05                              # post tip past the carrier back face (tune after a test print)
+SNAP_IN, SNAP_W, SNAP_ANG = 0.2, 6.0, (235, 305)   # snap bump: overlap on the display edge (tune after a test print),
+                                                  # arc length, angles
 POST_R = 15.8                               # post radius about the carrier centre
 POSTS = [(30, 1), (150, -1), (205, 1), (335, -1)]              # angle, tangential side (+-1.6 off the radial)
 BAT_LIP_Z = FLOOR + BAT[2] + 0.15
@@ -229,7 +232,19 @@ def make_front_housing():
     rm = MOTOR_D / 2 + 0.25
     ribs += [crush_rib(rm * math.cos(math.radians(a)), MOTOR_Y + rm * math.sin(math.radians(a)), a, 0.25 + RIB_IN,
                        Z_CB - 0.1, Z_CB + MOTOR_T + 0.2) for a in (90, 210, 330)]
-    return body.cut(*cuts).fuse(*ribs).clean()
+    snaps = [Rot(0, 0, a) * _snap() for a in SNAP_ANG]
+    return body.cut(*cuts).fuse(*ribs, *snaps).clean()
+
+
+def _snap():
+    """Bump on the round-end bore (built at angle 0) filling the board gap: a long ramp from the carrier front (gentle
+    push-in, no carrier contact: its edge is inside the display's here), flat retention face 0.05 below the display
+    back, SNAP_IN over the display edge. The soldered stack is pushed past it."""
+    rb, ri, top = DISP_R + CLR, DISP_R - SNAP_IN, Z_DB - 0.05
+    prof = Plane.XZ * Polygon((rb + 0.5, Z_CF + 0.05), (rb, Z_CF + 0.05), (ri, top - 0.3), (ri, top), (rb + 0.5, top),
+                              align=None)
+    deg = math.degrees(SNAP_W / ri)
+    return Rot(0, 0, -deg / 2) * revolve(prof, Axis.Z, deg)
 
 
 def crush_rib(x, y, a, protrude, z0, z1):
@@ -297,11 +312,6 @@ def _hook(r_face):
     return arm.fuse(extrude(prof, amount=HOOK_W / 2, both=True))
 
 
-# ---------------------------------------------------------------- display support arc (between the boards)
-def make_spacer():
-    return sector((0, 0), 17.1, DISP_R + CLR - 0.1, 190, 350, Z_CF, Z_DB)   # located by the bore, carries preload
-
-
 # ---------------------------------------------------------------- electronics (envelopes, no vendor STEP: RAM)
 def electronics():
     p = {}
@@ -327,7 +337,7 @@ def electronics():
     return p
 
 
-COLORS = {"front_housing": (0.93, 0.92, 0.89, 0.55), "back_cover": (0.48, 0.55, 0.60, 1), "spacer_arc": (0.85, 0.4, 0.2, 1),
+COLORS = {"front_housing": (0.93, 0.92, 0.89, 0.55), "back_cover": (0.48, 0.55, 0.60, 1),
           "display_pcb": (0.12, 0.37, 0.66, 1), "lcd_glass": (0.05, 0.05, 0.05, 1), "carrier_pcb": (0.1, 0.45, 0.2, 1),
           "header": (0.1, 0.1, 0.1, 1), "front_parts": (0.6, 0.5, 0.3, 1), "back_parts": (0.85, 0.7, 0.2, 1),
           "xiao": (0.3, 0.3, 0.35, 1), "usb_c_L10": (0.75, 0.75, 0.78, 1), "battery_402030": (0.79, 0.64, 0.15, 1),
@@ -335,7 +345,7 @@ COLORS = {"front_housing": (0.93, 0.92, 0.89, 0.55), "back_cover": (0.48, 0.55, 
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
-    printed = {"front_housing": make_front_housing(), "back_cover": make_back_cover(), "spacer_arc": make_spacer()}
+    printed = {"front_housing": make_front_housing(), "back_cover": make_back_cover()}
     elec = electronics()
     parts = {**printed, **elec}
     kids = []
@@ -371,4 +381,7 @@ if __name__ == "__main__":
         bb = s.bounding_box()
         print(f"  {k}: {bb.size.X:.2f} x {bb.size.Y:.2f} x {bb.size.Z:.2f}  vol {s.volume:.0f} mm3")
     print("interference:", "none" if not bad else "\n  " + "\n  ".join(bad))
+    snap = sum((Rot(0, 0, a) * _snap() & Pos(0, 0, -0.3) * parts["display_pcb"]).volume for a in SNAP_ANG)
+    assert snap > 0.05, f"snap bumps do not catch the display ({snap:.2f} mm3)"
+    print(f"snap bumps: display 0.3 back would overlap {snap:.2f} mm3 (it is caught)")
     print("designed preload overlaps (ribs / posts):", "; ".join(pre) or "none")

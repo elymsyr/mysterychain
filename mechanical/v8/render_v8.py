@@ -22,8 +22,7 @@ NAMES = {"A": "A · kablo cebi (duvar 1.2)", "B": "B · kartlar duvarda (duvar 0
 def load(v):
     sys.argv = ["x", v]
     g = runpy.run_path(str(HERE / "case_v8.py"), run_name="lib")
-    parts = {"front_housing": g["make_front_housing"](), "back_cover": g["make_back_cover"](),
-             "spacer_arc": g["make_spacer"](), **g["electronics"]()}
+    parts = {"front_housing": g["make_front_housing"](), "back_cover": g["make_back_cover"](), **g["electronics"]()}
     return g, parts
 
 
