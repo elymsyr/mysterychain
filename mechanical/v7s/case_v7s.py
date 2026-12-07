@@ -1,9 +1,9 @@
 """MysteryChain - v7s TEST: v7.6 (separate modules, no carrier PCB) with a screwed back cover.
 
 Changes vs ../pet_case.step.py: body bore +2 mm diameter (INNER_GROW), wall 1.8 -> 2.2, all snap hooks / grooves /
-pry notch removed. The back cover is a full-outline 2.4 plate under the housing (was a 1.2 plate inside the bore)
+pry notch removed. The back cover is a full-outline 3.0 plate with a deck-locating tongue ring and the display clamp posts under the housing (was a 1.2 plate inside the bore)
 held by 4 M3 countersunk screws: 2 in the solid lug end beside the keyring slot, 2 in outer bosses at 230/310 deg.
-The housing starts at z = COVER_T, so every internal z is unchanged; H grows by 1.2.
+The housing starts at z = COVER_T, so every internal z is unchanged; H grows by 1.8.
 Usage: python case_v7s.py  -> print/*.stl in print orientation + interference check.
 
 (v7 notes below.)
@@ -107,7 +107,9 @@ WALL = 2.2                 # v7s (v7: 1.8)
 INNER_GROW = 1.0           # v7s: bore radius +1 (diameter +2); the LCD recess + tab pocket still centre the display
 BEZEL_T = 0.4              # front lip (3 layers, printed on the bed)
 DECK_T = 1.0
-COVER_T = 2.4              # v7s: full-outline screwed plate (v7: 1.2 inside the bore)
+COVER_T = 3.0              # v7s: full-outline screwed plate (v7: 1.2 inside the bore); 3.0 leaves 1.5 under the countersink
+RIM = 1.2                  # cover tongue: ring along the bore wall that locates the deck edge
+POST_R = 1.4               # display clamp posts, now on the cover, through the deck
 KEY_WEB, KEY_SLOT_W, KEY_SLOT_L, KEY_BAR = 1.2, 3.0, 10.0, 2.4   # tab pocket | slot | bridge
 LEG_SHORT = 1.5            # display clamp legs end this far behind the PCB (PLA test print: too long). Fill with tape.
 
@@ -235,11 +237,18 @@ def make_front_housing():
 
 
 # ---------------------------------------------------------------- midframe
+POSTS = [polar(17.6, a) for a in (40, 140, 205, 335)]
+
+
+def deck_outline(z0, z1, inset):
+    """Bore + lug tab footprint shrunk by inset, as a solid z0..z1."""
+    th = TAB_HALF - inset
+    return zcyl(0, 0, RI - inset, z0, z1).fuse(zbox(-th, th, 0, LUG_IN_TOP - inset, z0, z1))
+
+
 def make_midframe():
-    th = TAB_HALF - CASE_FIT
-    deck = zcyl(0, 0, RI - CASE_FIT, Z_DB, Z_DF).fuse(zbox(-th, th, 0, LUG_IN_TOP - CASE_FIT, Z_DB, Z_DF))   # lug keys rotation
-    # display clamp legs (press on the PCB edge ring, clear of the battery)
-    adds = [zcyl(*polar(17.6, a), 1.2, Z_DF - 0.1, z(D_PCB_BACK) - LEG_SHORT) for a in (40, 140, 205, 335)]
+    deck = deck_outline(Z_DB, Z_DF, 2 * CASE_FIT + RIM)   # sits inside the cover tongue; lug keys rotation
+    adds = []
     # XIAO: tape pad on the shield + stop rib at the antenna end
     shield_top = XIAO_ORIGIN[2] - XIAO_SHIELD_Y
     adds += [
@@ -250,7 +259,7 @@ def make_midframe():
     pin_ys = [XIAO_PIN_Y0 + 2.54 * i for i in range(XIAO_PIN_N)]
     rail_top = XIAO_ORIGIN[2] - XIAO_PCB_T - PIN_RAIL_GAP
     adds += [zbox(s * PIN_RAIL_X[0], s * PIN_RAIL_X[1], pin_ys[0] - 1.0, pin_ys[-1] + 1.0, Z_DF - 0.1, rail_top)
-             & zcyl(0, 0, RI - CASE_FIT, Z_DF - 1, rail_top + 1) for s in (-1, 1)]   # v7s: USB-end corners reach the bore
+             & zcyl(0, 0, RI - 2 * CASE_FIT - RIM, Z_DF - 1, rail_top + 1) for s in (-1, 1)]   # v7s: USB-end corners reach the bore
     # button backer block (takes the press load)
     btn_in = RI - (RI - math.sqrt(RI**2 - (BTN_BODY[1] / 2) ** 2)) - 0.05 - BTN_BODY[0]
     adds.append(zbox(-(btn_in - 0.1), -14.6, -3.4, 3.4, Z_DF - 0.1, Z_MID + BTN_BODY[2] / 2))
@@ -264,7 +273,8 @@ def make_midframe():
              for s in (-1, 1)]
     deck = deck.fuse(*adds).clean()
     # reset access: no power switch, so a pin through here (cover off) is the way out of a hung firmware
-    cuts = [zcyl(XIAO_RST_X, USB_FACE_Y + XIAO_RST_DY, 1.0, Z_DB - 1, Z_DF + 1)]
+    cuts = [zcyl(x, y, POST_R + 0.15, Z_DB - 1, Z_DF + 1) for x, y in POSTS]   # cover posts pin the deck
+    cuts += [zcyl(XIAO_RST_X, USB_FACE_Y + XIAO_RST_DY, 1.0, Z_DB - 1, Z_DF + 1)]
     cuts.append(battery_switch_slot(Z_DB - 1, Z_DF + 1))
     # pin holes through rail + deck (open at the back: pin tips sit on/above the cover)
     cuts += [zcyl(s * XIAO_PIN_X, XIAO_PIN_Y0 + 2.54 * i, PIN_HOLE_D / 2, Z_DB - 1, Z_DF + 10)
@@ -275,7 +285,10 @@ def make_midframe():
 # ---------------------------------------------------------------- back cover
 def make_back_cover():
     """Flat plate, housing outline, under the housing back face (the midframe lies on it)."""
-    cover = extrude(body_outline(), COVER_T)
+    cover = extrude(body_outline(), COVER_T).fuse(
+        deck_outline(COVER_T - 0.1, Z_DB + DECK_T - 0.2, CASE_FIT).cut(deck_outline(Z_DB - 1, Z_DF + 1, CASE_FIT + RIM)),
+        # display clamp posts (press on the PCB edge ring, clear of the battery)
+        *[zcyl(x, y, POST_R, COVER_T - 0.1, z(D_PCB_BACK) - LEG_SHORT) for x, y in POSTS])
     cuts = [battery_switch_slot(-1, COVER_T + 1),
             Pos(0, KEY_SLOT_CY, -1) * extrude(RectangleRounded(KEY_SLOT_L, KEY_SLOT_W, KEY_SLOT_W / 2 - 0.05), COVER_T + 2)]
     for x, y in SCREWS:
