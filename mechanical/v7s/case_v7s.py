@@ -1,9 +1,10 @@
 """MysteryChain - v7s TEST: v7.6 (separate modules, no carrier PCB) with a screwed back cover.
 
 Changes vs ../pet_case.step.py: body bore +2 mm diameter (INNER_GROW), wall 1.8 -> 2.2, all snap hooks / grooves /
-pry notch removed. The back cover is a full-outline 3.0 plate with a deck-locating tongue ring and the display clamp posts under the housing (was a 1.2 plate inside the bore)
-held by 4 M3 countersunk screws: 2 in the solid lug end beside the keyring slot, 2 in outer bosses at 230/310 deg.
-The housing starts at z = COVER_T, so every internal z is unchanged; H grows by 1.8.
+pry notch removed. No midframe: the back cover is a 3.0 plate inside the housing walls (ears reach the outside only
+at the screws) and carries the old deck features (pin rails, XIAO pad + stop rib, button backer, switch stops, battery
+ribs, display clamp posts). Held by 4 M3 flat-under-head screws in straight counterbores: 2 in the lug end beside
+the keyring slot, 2 in outer bosses at 230/310 deg. The cover front is the old deck front, so every internal z is unchanged.
 Usage: python case_v7s.py  -> print/*.stl in print orientation + interference check.
 
 (v7 notes below.)
@@ -14,21 +15,21 @@ Depths "d" are measured inward from the front face (mm); z = H - d.
 
 Layers (front to back):
   bezel | display (LCD) | display PCB | rear component clearance + display wires (+ motor in the lug) |
-  XIAO + button + passives  |  battery (beside the XIAO, under the tab, into the lug) | midframe (deck) | back cover
+  XIAO + button + passives  |  battery (beside the XIAO, under the tab, into the lug) | back cover
 
 Assembly order (all from the back): display (tab into the lug pocket) -> motor (adhesive, ring on the lug skin) ->
-button -> midframe (+XIAO, battery) -> back cover (4 perimeter + 2 lug side hooks).
+button -> back cover (+XIAO, battery) -> 4 screws.
 
 Load paths:
-  - Display: back cover -> midframe deck -> midframe legs -> display PCB -> housing step (LCD floats).
-  - USB insertion: the cable plug pushes the XIAO to +Y -> header pins + midframe stop rib.
-  - Button press: button body -> midframe backer block.
+  - Display: back cover -> cover posts -> display PCB -> housing step (LCD floats).
+  - USB insertion: the cable plug pushes the XIAO to +Y -> header pins + cover stop rib.
+  - Button press: button body -> cover backer block (BTN_BACK behind it: fill the gap).
   - Keyring: slot + bridge at the lug end, one piece with the body (not through the cover / PCB).
 
 Splash: round screen protector bonded on the flat front face over the window. The USB-C port sits in a
 port-shaped hole in the wall (open); power on/off in firmware.
-Battery switch (EG1390) lies on the midframe, its actuator reached from the back through a slot in the
-midframe + cover (tip 0.2 below the cover face); a piece of tape over the slot seals it.
+Battery switch (EG1390) lies on the cover, its actuator reached from the back through a slot in the
+cover (tip 1.0 below the cover face); a piece of tape over the slot seals it.
 """
 
 import math
@@ -36,7 +37,7 @@ from pathlib import Path
 
 from build123d import (
     Align, Box, Circle, Compound, Cone, Cylinder, Kind, Location, Plane, Polygon, Pos, Rectangle, RectangleRounded,
-    Rot, SlotOverall, export_stl, extrude, offset,
+    Rot, SlotOverall, export_stl, extrude, import_step, offset,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -62,7 +63,7 @@ LCD_TOP_GROW = 0.5       # extra LCD recess radius on the tab half (PLA test pri
 LCD_CORNER_R = 1.0       # rounds the inner corners where the LCD recess meets the neck pocket / the tab-half step
 
 # XIAO nRF52840 Sense (measured from the official Seeed STEP)
-XIAO_STEP = HERE / "parts" / "xiao_nrf52840_sense.step"
+XIAO_STEP = HERE.parent / "parts" / "xiao_nrf52840_sense.step"
 XIAO_PCB_CX, XIAO_PCB_CZ = 1.805, -6.11   # STEP-local PCB center (x, z)
 XIAO_USB_FACE_X = 13.81                   # STEP-local USB-C front face
 XIAO_TOP_Y = 4.21                         # STEP-local highest point (USB-C)
@@ -76,7 +77,7 @@ USB_FACE_Y = -21.6       # v7s: kept 0.9 behind the outer wall (RO 22.5), assert
 USB_FIT = 0.35           # port-shaped hole around the USB-C shell (8.94 x 3.21), per side (PLA test print, thick nozzle: 0.2 too tight)
 XIAO_FIT = 0.35          # wall pocket around the XIAO's USB end: the PCB corners must not be squeezed (was 0.25)
 XIAO_RST_X, XIAO_RST_DY = -5.7, 3.4       # reset button (Seeed STEP): world X, distance from the USB-C face
-# header pins (spacer removed, cut short) stuck into the midframe pin rails: they carry the USB-C plug force
+# header pins (spacer removed, cut short) stuck into the cover pin rails: they carry the USB-C plug force
 XIAO_PIN_X, XIAO_PIN_Y0, XIAO_PIN_N = 7.62, USB_FACE_Y + 4.45, 7   # world, rows at +-X, pitch 2.54 toward +Y
 PIN_HOLE_D = 1.2         # ~0.55 square pin (diag 0.78). PLA test print: Ø0.9 printed too small, pins didn't go in at all.
 PIN_RAIL_X = (6.75, 9.3)  # inner edge clears the reset hole + a part near the USB end; outer < passives (9.5)
@@ -86,13 +87,14 @@ MOTOR_D, MOTOR_T = 10.0, 3.0
 MOTOR_WIRE_SIDE = 1      # ring wire gap: +1 = +X (right, seen from the front), -1 = -X
 
 SW_ACT_W, SW_TRAVEL = 1.5, 1.5
-# battery switch: EG1390 (desoldered from the LilyPad board), lying flat on the midframe, actuator -Z
+# battery switch: EG1390 (desoldered from the LilyPad board), lying flat on the cover, actuator -Z
 SW_BODY = (3.5, 7.0, 1.5)             # x, y (slide direction), z; 7.0 measured
 SW_ACT_L, SW_ACT_T = 2.0, 1.0         # actuator: protrusion, thickness (its width along Y = SW_ACT_W)
 SW_X, SW_Y = -11.25, -7.0             # body center: beside the XIAO's D0-D6 edge, clear of leg 205 / hook 230
 # 3x6 tact button
 BTN_BODY = (2.5, 6.0, 3.5)
 BTN_PLUNGER = (1.8, 3.0, 1.5)
+BTN_BACK = 4.0           # backer block moved this far away from the button (toward +X)
 
 # LiPo 402030 (~200 mAh) - chosen, not bought yet
 BAT_W, BAT_L, BAT_T = 20.0, 30.0, 4.0
@@ -102,14 +104,13 @@ BAT_WIRE = 1.5             # lead bend at the XIAO end
 
 # case
 FIT = 0.25                 # display PCB - case radial clearance
-CASE_FIT = 0.1             # midframe / back cover - housing wall, per side (was 0.2: parts sat loose)
+CASE_FIT = 0.1             # back cover - housing wall, per side (was 0.2: parts sat loose)
 WALL = 2.2                 # v7s (v7: 1.8)
 INNER_GROW = 1.0           # v7s: bore radius +1 (diameter +2); the LCD recess + tab pocket still centre the display
 BEZEL_T = 0.4              # front lip (3 layers, printed on the bed)
-DECK_T = 1.0
-COVER_T = 3.0              # v7s: full-outline screwed plate (v7: 1.2 inside the bore); 3.0 leaves 1.5 under the countersink
-RIM = 1.2                  # cover tongue: ring along the bore wall that locates the deck edge
-POST_R = 1.4               # display clamp posts, now on the cover, through the deck
+DECK_T = 1.0               # old midframe deck: only sets how deep the blind pin holes go into the cover
+COVER_T = 3.0              # v7s: screwed plate inside the bore (ears out to the screws), carries the old midframe features
+POST_R = 1.4               # display clamp posts on the cover
 KEY_WEB, KEY_SLOT_W, KEY_SLOT_L, KEY_BAR = 1.2, 3.0, 10.0, 2.4   # tab pocket | slot | bridge
 LEG_SHORT = 1.5            # display clamp legs end this far behind the PCB (PLA test print: too long). Fill with tape.
 
@@ -121,8 +122,7 @@ D_PCB_FRONT = BEZEL_T + GLASS_GAP + LCD_STACK          # display PCB sits on the
 D_PCB_BACK = D_PCB_FRONT + DISP_PCB_T
 D_XIAO_BOT = D_PCB_BACK + DISP_REAR
 D_DECK_FRONT = D_XIAO_BOT + XIAO_TOP_Y + 0.3
-D_DECK_BACK = D_DECK_FRONT + DECK_T     # deck depth is set by the XIAO + USB-C, not the battery
-D_COVER_FRONT = D_DECK_BACK
+D_COVER_FRONT = D_DECK_FRONT    # cover front = old deck front: set by the XIAO + USB-C, not the battery
 H = D_COVER_FRONT + COVER_T
 # battery lies on the deck; its swell must stay clear of the tab pads + wires
 assert D_DECK_FRONT - BAT_T - BAT_SWELL >= D_PCB_BACK + TAB_REAR
@@ -132,7 +132,8 @@ def z(d):
     return H - d
 
 
-Z_DF, Z_DB = z(D_DECK_FRONT), z(D_DECK_BACK)
+Z_DF = z(D_DECK_FRONT)          # cover front face
+assert abs(Z_DF - COVER_T) < 1e-9
 Z_MID = z((D_XIAO_BOT + D_DECK_FRONT) / 2)      # button height center
 TAB_HALF = TAB_W / 2 + FIT
 TAB_TOP = MODULE_L - DISP_PCB_D / 2 + FIT
@@ -151,10 +152,13 @@ KEY_SLOT_CY = LUG_IN_TOP + KEY_WEB + KEY_SLOT_W / 2
 LUG_HALF, LUG_TOP = TAB_HALF + WALL, LUG_IN_TOP + KEY_WEB + KEY_SLOT_W + KEY_BAR
 MOTOR_Y = (TAB_TOP + LUG_IN_TOP) / 2       # on the lug front skin, past the tab tip, in front of the battery
 
-# M3 screws, cover -> housing: countersunk M3x10 (2.4 in the cover, ~7.6 in a 9 deep pilot)
+# M3 screws, cover -> housing: flat-under-head M3x10 (button/pan/cap head <= 5.8), 1.2 in the cover, 8.8 in a 9 deep pilot
 PILOT_D, PILOT_DEPTH = 2.5, 9.0           # self-tapping into the print (tune: 2.4 tighter, 2.7 looser)
-SCREW_CLR_D, CSK_D = 3.4, 6.4             # cover through hole, 90 deg countersink on the back face
-BOSS_R = PILOT_D / 2 + 2.0                # outer boss radius around the round-side screws
+SCREW_CLR_D = 3.4                         # cover through hole
+CB_D, CB_DEPTH = 6.2, 1.8                 # straight counterbore on the back face (no countersink cone), 1.2 floor under the head
+SCREW_L = 10.0
+CB_WALL = 0.8                             # min wall around the counterbore at the outer edge
+BOSS_R = CB_D / 2 + CB_WALL               # outer boss radius around the round-side screws (was 3.25: counterbore broke out)
 SCREW_RR = RI + PILOT_D / 2 + 1.2         # round-side screw radius: 1.2 wall to the bore
 
 def polar(r, deg):
@@ -163,7 +167,11 @@ def polar(r, deg):
 
 
 # 230/310: clear of the button (180), USB-C (270), XIAO pocket; lug pair in the solid end beside the keyring slot
-SCREWS = [polar(SCREW_RR, a) for a in (230, 310)] + [(s * 9.5, (LUG_IN_TOP + LUG_TOP) / 2) for s in (-1, 1)]
+# lug pair pulled in from the end so the counterbore keeps CB_WALL to the lug end (was mid-solid: broke out at the corner)
+SCREWS = [polar(SCREW_RR, a) for a in (230, 310)] + [(s * 9.5, LUG_TOP - BOSS_R) for s in (-1, 1)]
+assert LUG_TOP - BOSS_R - PILOT_D / 2 - LUG_IN_TOP >= 1.2           # pilot wall to the lug cavity
+assert 9.5 + BOSS_R <= LUG_HALF                                        # counterbore wall to the lug side
+assert math.hypot(9.5 - (KEY_SLOT_L / 2 - KEY_SLOT_W / 2), LUG_TOP - BOSS_R - KEY_SLOT_CY) >= KEY_SLOT_W / 2 + BOSS_R
 
 
 def body_outline():
@@ -171,6 +179,14 @@ def body_outline():
     o = (Circle(RO) + Pos(0, LUG_TOP / 2) * RectangleRounded(2 * LUG_HALF, LUG_TOP, 3.0)
          + [Pos(*SCREWS[i]) * Circle(BOSS_R) for i in (0, 1)])
     return offset(offset(o, 1.5), -1.5)
+
+
+def cover_pocket():
+    """Cover outline (+CASE_FIT): bore + lug cavity, plus ears out to the outside only at the screws (lug end, bosses)."""
+    o = (Circle(RI) + Pos(0, LUG_IN_TOP / 2) * Rectangle(2 * TAB_HALF, LUG_IN_TOP)
+         + Pos(0, LUG_TOP) * Rectangle(2 * LUG_HALF + 2, 2 * (LUG_TOP - LUG_IN_TOP))
+         + [Pos(*SCREWS[i]) * Circle(BOSS_R + 1.0) for i in (0, 1)])
+    return offset(offset(o, 1.0), -1.0)   # round the inner corners where the ears meet the bore
 
 
 def sector_box(r0, r1, width, z0, z1, deg):
@@ -201,7 +217,7 @@ def lcd_pocket_profile():
 
 
 def make_front_housing():
-    body = Pos(0, 0, COVER_T) * extrude(body_outline(), H - COVER_T)
+    body = extrude(body_outline(), H)
 
     cuts = [
         zcyl(0, LCD_DY, WIN_D / 2, z(BEZEL_T) - 0.1, H + 1),                  # window
@@ -211,6 +227,7 @@ def make_front_housing():
         zbox(-SOLDER_HALF_X - 0.4, SOLDER_HALF_X + 0.4, SOLDER_Y[0] - 0.4, SOLDER_Y[1] + 0.4,
              z(D_PCB_FRONT) - 0.1, z(D_PCB_FRONT) + SOLDER_H + 0.3),
         zcyl(0, 0, RI, -1, z(D_PCB_FRONT)),                                  # main cavity
+        Pos(0, 0, -1) * extrude(cover_pocket(), COVER_T + 1),                 # cover seat: the walls wrap it except at the screw ears
         # lug cavity: display tab + battery + motor, open to the back (display inserts from the back)
         zbox(-TAB_HALF, TAB_HALF, 0, LUG_IN_TOP, -1, z(D_PCB_FRONT)),
         # USB-C: port-shaped hole through the wall, the shell slides in from inside
@@ -236,19 +253,14 @@ def make_front_housing():
     return body.cut(*cuts).fuse(ring).clean()
 
 
-# ---------------------------------------------------------------- midframe
+# ---------------------------------------------------------------- back cover (carries the old midframe deck features)
 POSTS = [polar(17.6, a) for a in (40, 140, 205, 335)]
 
 
-def deck_outline(z0, z1, inset):
-    """Bore + lug tab footprint shrunk by inset, as a solid z0..z1."""
-    th = TAB_HALF - inset
-    return zcyl(0, 0, RI - inset, z0, z1).fuse(zbox(-th, th, 0, LUG_IN_TOP - inset, z0, z1))
-
-
-def make_midframe():
-    deck = deck_outline(Z_DB, Z_DF, 2 * CASE_FIT + RIM)   # sits inside the cover tongue; lug keys rotation
-    adds = []
+def make_back_cover():
+    """Plate inside the housing walls (ears at the screws), z 0..Z_DF; XIAO, battery, switch and button backer on it."""
+    cover = extrude(offset(cover_pocket(), -CASE_FIT) & body_outline(), COVER_T)
+    adds = [zcyl(x, y, POST_R, Z_DF - 0.1, z(D_PCB_BACK) - LEG_SHORT) for x, y in POSTS]   # display clamp posts
     # XIAO: tape pad on the shield + stop rib at the antenna end
     shield_top = XIAO_ORIGIN[2] - XIAO_SHIELD_Y
     adds += [
@@ -259,46 +271,33 @@ def make_midframe():
     pin_ys = [XIAO_PIN_Y0 + 2.54 * i for i in range(XIAO_PIN_N)]
     rail_top = XIAO_ORIGIN[2] - XIAO_PCB_T - PIN_RAIL_GAP
     adds += [zbox(s * PIN_RAIL_X[0], s * PIN_RAIL_X[1], pin_ys[0] - 1.0, pin_ys[-1] + 1.0, Z_DF - 0.1, rail_top)
-             & zcyl(0, 0, RI - 2 * CASE_FIT - RIM, Z_DF - 1, rail_top + 1) for s in (-1, 1)]   # v7s: USB-end corners reach the bore
-    # button backer block (takes the press load)
+             & zcyl(0, 0, RI - CASE_FIT, Z_DF - 1, rail_top + 1) for s in (-1, 1)]   # USB-end corners reach the bore
+    # button backer block, 4.0 back from the button (toward the XIAO, 1.7 clear of its PCB edge)
     btn_in = RI - (RI - math.sqrt(RI**2 - (BTN_BODY[1] / 2) ** 2)) - 0.05 - BTN_BODY[0]
-    adds.append(zbox(-(btn_in - 0.1), -14.6, -3.4, 3.4, Z_DF - 0.1, Z_MID + BTN_BODY[2] / 2))
+    adds.append(zbox(-(btn_in - 0.1) + BTN_BACK, -14.6 + BTN_BACK, -3.4, 3.4, Z_DF - 0.1, Z_MID + BTN_BODY[2] / 2))
     # battery switch end stops (take the slide force; the body is taped down)
     sx, sy = SW_BODY[0] / 2, SW_BODY[1] / 2 + 0.1
     adds += [zbox(SW_X - sx, SW_X + sx, SW_Y + s * sy, SW_Y + s * (sy + 0.8), Z_DF - 0.1, Z_DF + 1.0)
              for s in (-1, 1)]
-    # battery side ribs (front face; end stops = stop rib + lug end wall), clear of the lug hooks
+    # battery side ribs (end stops = stop rib + lug end wall)
     bx = BAT_W / 2 + BAT_GAP
     adds += [zbox(s * bx, s * (bx + 0.8), BAT_Y0 + 1.5, LUG_IN_TOP - CASE_FIT - 0.5, Z_DF - 0.1, Z_DF + 2.0)
              for s in (-1, 1)]
-    deck = deck.fuse(*adds).clean()
-    # reset access: no power switch, so a pin through here (cover off) is the way out of a hung firmware
-    cuts = [zcyl(x, y, POST_R + 0.15, Z_DB - 1, Z_DF + 1) for x, y in POSTS]   # cover posts pin the deck
-    cuts += [zcyl(XIAO_RST_X, USB_FACE_Y + XIAO_RST_DY, 1.0, Z_DB - 1, Z_DF + 1)]
-    cuts.append(battery_switch_slot(Z_DB - 1, Z_DF + 1))
-    # pin holes through rail + deck (open at the back: pin tips sit on/above the cover)
-    cuts += [zcyl(s * XIAO_PIN_X, XIAO_PIN_Y0 + 2.54 * i, PIN_HOLE_D / 2, Z_DB - 1, Z_DF + 10)
-             for s in (-1, 1) for i in range(XIAO_PIN_N)]
-    return deck.cut(*cuts).clean()
-
-
-# ---------------------------------------------------------------- back cover
-def make_back_cover():
-    """Flat plate, housing outline, under the housing back face (the midframe lies on it)."""
-    cover = extrude(body_outline(), COVER_T).fuse(
-        deck_outline(COVER_T - 0.1, Z_DB + DECK_T - 0.2, CASE_FIT).cut(deck_outline(Z_DB - 1, Z_DF + 1, CASE_FIT + RIM)),
-        # display clamp posts (press on the PCB edge ring, clear of the battery)
-        *[zcyl(x, y, POST_R, COVER_T - 0.1, z(D_PCB_BACK) - LEG_SHORT) for x, y in POSTS])
+    cover = cover.fuse(*adds).clean()
     cuts = [battery_switch_slot(-1, COVER_T + 1),
-            Pos(0, KEY_SLOT_CY, -1) * extrude(RectangleRounded(KEY_SLOT_L, KEY_SLOT_W, KEY_SLOT_W / 2 - 0.05), COVER_T + 2)]
+            Pos(0, KEY_SLOT_CY, -1) * extrude(RectangleRounded(KEY_SLOT_L, KEY_SLOT_W, KEY_SLOT_W / 2 - 0.05), COVER_T + 2),
+            # reset access: a pin through the cover presses the XIAO reset (bootloader / hung firmware)
+            zcyl(XIAO_RST_X, USB_FACE_Y + XIAO_RST_DY, 1.0, -1, Z_DF + 1)]
+    # blind pin holes through the rails, DECK_T into the cover (same pin room as the old deck)
+    cuts += [zcyl(s * XIAO_PIN_X, XIAO_PIN_Y0 + 2.54 * i, PIN_HOLE_D / 2, Z_DF - DECK_T, Z_DF + 10)
+             for s in (-1, 1) for i in range(XIAO_PIN_N)]
     for x, y in SCREWS:
-        cuts += [zcyl(x, y, SCREW_CLR_D / 2, -1, COVER_T + 1),
-                 Pos(x, y, -0.01) * Cone(CSK_D / 2 + 0.01, SCREW_CLR_D / 2, (CSK_D - SCREW_CLR_D) / 2 + 0.01, align=MIN)]
+        cuts += [zcyl(x, y, SCREW_CLR_D / 2, -1, COVER_T + 1), zcyl(x, y, CB_D / 2, -1, CB_DEPTH)]
     return cover.cut(*cuts).clean()
 
 
 def battery_switch_slot(z0, z1):
-    """Actuator slot through midframe + cover: actuator width + travel + 0.4 along Y, thickness + 0.4 along X."""
+    """Actuator slot through the cover: actuator width + travel + 0.4 along Y, thickness + 0.4 along X."""
     hy, hx = (SW_ACT_W + SW_TRAVEL + 0.4) / 2, (SW_ACT_T + 0.4) / 2
     return zbox(SW_X - hx, SW_X + hx, SW_Y - hy, SW_Y + hy, z0, z1)
 
@@ -313,6 +312,11 @@ def make_button():
     return body.fuse(plunger)
 
 
+def make_xiao():
+    plane = Plane(origin=XIAO_ORIGIN, x_dir=(0, -1, 0), z_dir=(1, 0, 0))
+    return Compound(import_step(str(XIAO_STEP)).solids()).moved(Location(plane))
+
+
 def make_battery_switch():
     bx, by, bz = SW_BODY
     body = zbox(SW_X - bx / 2, SW_X + bx / 2, SW_Y - by / 2, SW_Y + by / 2, Z_DF, Z_DF + bz)
@@ -323,12 +327,13 @@ def make_battery_switch():
 
 
 if __name__ == "__main__":
-    parts = {"front_housing": make_front_housing(), "midframe": make_midframe(), "back_cover": make_back_cover()}
-    others = {"button": make_button(), "battery_switch": make_battery_switch(),
+    parts = {"front_housing": make_front_housing(), "back_cover": make_back_cover()}
+    others = {"button": make_button(), "battery_switch": make_battery_switch(), "xiao": make_xiao(),
               "battery": zbox(-BAT_W / 2, BAT_W / 2, BAT_Y0, BAT_Y0 + BAT_L, Z_DF, Z_DF + BAT_T + BAT_SWELL),
               "motor": zcyl(0, MOTOR_Y, MOTOR_D / 2, z(D_PCB_FRONT) - MOTOR_T, z(D_PCB_FRONT)),
               "display_pcb": zcyl(0, 0, DISP_PCB_D / 2, z(D_PCB_BACK), z(D_PCB_FRONT)),
-              "screws": Compound([zcyl(x, y, 1.5, 0, COVER_T + 7.6) for x, y in SCREWS])}
+              "screws": Compound([zcyl(x, y, 1.5, CB_DEPTH, CB_DEPTH + SCREW_L) for x, y in SCREWS])}
+    assert CB_DEPTH + SCREW_L <= COVER_T + PILOT_DEPTH
     names, everything = list(parts) + list(others), {**parts, **others}
     bad = []
     for i, n1 in enumerate(names):
