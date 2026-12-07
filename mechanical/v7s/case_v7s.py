@@ -3,7 +3,7 @@
 Changes vs ../pet_case.step.py: body bore +2 mm diameter (INNER_GROW), wall 1.8 -> 2.2, all snap hooks / grooves /
 pry notch removed. No midframe: the back cover is a 3.0 plate inside the housing walls (ears reach the outside only
 at the screws) and carries the old deck features (pin rails, XIAO pad + stop rib, button backer, switch stops, battery
-ribs, display clamp posts). Held by 4 M3 flat-under-head screws in straight counterbores: 2 in the lug end beside
+ribs, display clamp posts). Held by 4 M2 socket-head (hex key) screws in straight counterbores: 2 in the lug end beside
 the keyring slot, 2 in outer bosses at 230/310 deg. The cover front is the old deck front, so every internal z is unchanged.
 Usage: python case_v7s.py  -> print/*.stl in print orientation + interference check.
 
@@ -152,11 +152,12 @@ KEY_SLOT_CY = LUG_IN_TOP + KEY_WEB + KEY_SLOT_W / 2
 LUG_HALF, LUG_TOP = TAB_HALF + WALL, LUG_IN_TOP + KEY_WEB + KEY_SLOT_W + KEY_BAR
 MOTOR_Y = (TAB_TOP + LUG_IN_TOP) / 2       # on the lug front skin, past the tab tip, in front of the battery
 
-# M3 screws, cover -> housing: flat-under-head M3x10 (button/pan/cap head <= 5.8), 1.2 in the cover, 8.8 in a 9 deep pilot
-PILOT_D, PILOT_DEPTH = 2.5, 9.0           # self-tapping into the print (tune: 2.4 tighter, 2.7 looser)
-SCREW_CLR_D = 3.4                         # cover through hole
-CB_D, CB_DEPTH = 6.2, 1.8                 # straight counterbore on the back face (no countersink cone), 1.2 floor under the head
-SCREW_L = 10.0
+# M2 socket-head cap screws (ISO 4762: head Ø3.8 x 2.0), M2x8, cover -> housing: head flush in the cover, 7 in the pilot
+PILOT_D, PILOT_DEPTH = 1.7, 7.5           # self-tapping into the print (tune: 1.6 tighter, 1.8 looser)
+SCREW_D, HEAD_D, HEAD_H = 2.0, 3.8, 2.0
+SCREW_CLR_D = 2.4                         # cover through hole
+CB_D, CB_DEPTH = HEAD_D + 0.4, HEAD_H     # straight counterbore on the back face: head flush, 1.0 floor under it
+SCREW_L = 8.0
 CB_WALL = 0.8                             # min wall around the counterbore at the outer edge
 BOSS_R = CB_D / 2 + CB_WALL               # outer boss radius around the round-side screws (was 3.25: counterbore broke out)
 SCREW_RR = RI + PILOT_D / 2 + 1.2         # round-side screw radius: 1.2 wall to the bore
@@ -332,7 +333,7 @@ if __name__ == "__main__":
               "battery": zbox(-BAT_W / 2, BAT_W / 2, BAT_Y0, BAT_Y0 + BAT_L, Z_DF, Z_DF + BAT_T + BAT_SWELL),
               "motor": zcyl(0, MOTOR_Y, MOTOR_D / 2, z(D_PCB_FRONT) - MOTOR_T, z(D_PCB_FRONT)),
               "display_pcb": zcyl(0, 0, DISP_PCB_D / 2, z(D_PCB_BACK), z(D_PCB_FRONT)),
-              "screws": Compound([zcyl(x, y, 1.5, CB_DEPTH, CB_DEPTH + SCREW_L) for x, y in SCREWS])}
+              "screws": Compound([zcyl(x, y, SCREW_D / 2, CB_DEPTH, CB_DEPTH + SCREW_L) for x, y in SCREWS])}
     assert CB_DEPTH + SCREW_L <= COVER_T + PILOT_DEPTH
     names, everything = list(parts) + list(others), {**parts, **others}
     bad = []
