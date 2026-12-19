@@ -75,6 +75,9 @@ XIAO_PCB_R = 1.905                        # PCB corner radius
 # the hook groove radius (0.78 of wall left outside their pocket)
 USB_FACE_Y = -21.6       # v7s: kept 0.9 behind the outer wall (RO 22.5), asserted below
 USB_FIT = 0.35           # port-shaped hole around the USB-C shell (8.94 x 3.21), per side (PLA test print, thick nozzle: 0.2 too tight)
+USB_HOLE = (8.94 + 2 * USB_FIT, 3.21 + 2 * USB_FIT)
+# breakaway plug printed in the USB hole (no support): roof/floor gap = 1 layer height, side gap > half a nozzle width
+PLUG_GAP_Z, PLUG_GAP_SIDE = 0.3, 0.5   # A1 test: 0.2 / 0.35 fused, plug would not break out
 XIAO_FIT = 0.35          # wall pocket around the XIAO's USB end: the PCB corners must not be squeezed (was 0.25)
 XIAO_RST_X, XIAO_RST_DY = -5.7, 3.4       # reset button (Seeed STEP): world X, distance from the USB-C face
 # header pins (spacer removed, cut short) stuck into the cover pin rails: they carry the USB-C plug force
@@ -91,15 +94,19 @@ SW_ACT_W, SW_TRAVEL = 1.5, 1.5
 SW_BODY = (3.5, 7.0, 1.5)             # x, y (slide direction), z; 7.0 measured
 SW_ACT_L, SW_ACT_T = 2.0, 1.0         # actuator: protrusion, thickness (its width along Y = SW_ACT_W)
 SW_X, SW_Y = -11.25, -7.0             # body center: beside the XIAO's D0-D6 edge, clear of leg 205 / hook 230
-# 3x6 tact button
-BTN_BODY = (2.5, 6.0, 3.5)
-BTN_PLUNGER = (1.8, 3.0, 1.5)
+# 6x6x5 tact button (THT), plunger -X through the wall, legs +X (cut short / wires)
+BTN_BODY = (3.5, 6.0, 6.0)   # x (depth), y, z
+BTN_PLUNGER = (1.5, 3.5)     # round stem: protrusion, diameter (total height 5.0)
+BTN_HOLE_D = 4.1             # wall hole: stem + 0.3 per side
+BTN_DIMPLE_D = 6.4           # finger dimple (and printed cap seat)
+BTN_REVEAL = 0.3             # stem tip past the dimple floor
 BTN_BACK = 4.0           # backer block moved this far away from the button (toward +X)
 
 # LiPo 402030 (~200 mAh) - chosen, not bought yet
 BAT_W, BAT_L, BAT_T = 20.0, 30.0, 4.0
 BAT_SWELL = 0.5            # swelling allowance (~10% of thickness)
 BAT_GAP = 0.5              # side clearance
+BAT_SINK = 1.0             # battery pocket depth into the back cover (3.0 plate -> 2.0 floor)
 BAT_WIRE = 1.5             # lead bend at the XIAO end
 
 # case
@@ -132,9 +139,22 @@ def z(d):
     return H - d
 
 
+# housing only: display stack this much further from the cover (more room behind the display); the cover is unchanged,
+# its clamp posts now end LEG_SHORT + EXTRA_DEPTH behind the display PCB (fill with foam tape)
+EXTRA_DEPTH = 7.0
+HH = H + EXTRA_DEPTH            # housing height
+
+
+def zd(d):
+    """z of a display-relative depth in the housing (cover / XIAO / button z use z())."""
+    return HH - d
+
+
 Z_DF = z(D_DECK_FRONT)          # cover front face
 assert abs(Z_DF - COVER_T) < 1e-9
-Z_MID = z((D_XIAO_BOT + D_DECK_FRONT) / 2)      # button height center
+Z_MID = Z_DF + 0.2 + BTN_BODY[2] / 2           # button height center: body 0.2 above the cover
+assert Z_MID + BTN_BODY[2] / 2 <= z(D_PCB_BACK) - 1.5   # clear of the display PCB's rear parts (LDO <=1.45)
+BTN_X_OUT = -(math.sqrt(RI**2 - (BTN_BODY[1] / 2) ** 2) - 0.05)   # body front face (corners on the bore)
 TAB_HALF = TAB_W / 2 + FIT
 TAB_TOP = MODULE_L - DISP_PCB_D / 2 + FIT
 
@@ -218,40 +238,53 @@ def lcd_pocket_profile():
 
 
 def make_front_housing():
-    body = extrude(body_outline(), H)
+    body = extrude(body_outline(), HH)
 
     cuts = [
-        zcyl(0, LCD_DY, WIN_D / 2, z(BEZEL_T) - 0.1, H + 1),                  # window
-        Pos(0, LCD_DY, H - 0.2) * Cone(WIN_D / 2, WIN_D / 2 + 0.3, 0.3, align=MIN),  # window chamfer
-        extrude(lcd_pocket_profile(), z(BEZEL_T) - z(D_PCB_FRONT)).moved(Location((0, 0, z(D_PCB_FRONT)))),
+        zcyl(0, LCD_DY, WIN_D / 2, zd(BEZEL_T) - 0.1, HH + 1),                  # window
+        Pos(0, LCD_DY, HH - 0.2) * Cone(WIN_D / 2, WIN_D / 2 + 0.3, 0.3, align=MIN),  # window chamfer
+        extrude(lcd_pocket_profile(), zd(BEZEL_T) - zd(D_PCB_FRONT)).moved(Location((0, 0, zd(D_PCB_FRONT)))),
         # header front-side solder joints
         zbox(-SOLDER_HALF_X - 0.4, SOLDER_HALF_X + 0.4, SOLDER_Y[0] - 0.4, SOLDER_Y[1] + 0.4,
-             z(D_PCB_FRONT) - 0.1, z(D_PCB_FRONT) + SOLDER_H + 0.3),
-        zcyl(0, 0, RI, -1, z(D_PCB_FRONT)),                                  # main cavity
+             zd(D_PCB_FRONT) - 0.1, zd(D_PCB_FRONT) + SOLDER_H + 0.3),
+        zcyl(0, 0, RI, -1, zd(D_PCB_FRONT)),                                  # main cavity
         Pos(0, 0, -1) * extrude(cover_pocket(), COVER_T + 1),                 # cover seat: the walls wrap it except at the screw ears
         # lug cavity: display tab + battery + motor, open to the back (display inserts from the back)
-        zbox(-TAB_HALF, TAB_HALF, 0, LUG_IN_TOP, -1, z(D_PCB_FRONT)),
+        zbox(-TAB_HALF, TAB_HALF, 0, LUG_IN_TOP, -1, zd(D_PCB_FRONT)),
         # USB-C: port-shaped hole through the wall, the shell slides in from inside
-        Pos(0, USB_FACE_Y + 3, Z_USB) * extrude(Plane.XZ * SlotOverall(8.94 + 2 * USB_FIT, 3.21 + 2 * USB_FIT), RO),
+        Pos(0, USB_FACE_Y + 3, Z_USB) * extrude(Plane.XZ * SlotOverall(*USB_HOLE), RO),
         # XIAO USB end sunk into the wall: PCB outline + its edge parts, XIAO_FIT all round
         Pos(0, USB_FACE_Y + 1.53 - XIAO_FIT + 5, XIAO_ORIGIN[2] - 2.0) * extrude(
             RectangleRounded(17.78 + 2 * XIAO_FIT, 10, XIAO_PCB_R + XIAO_FIT), 2.5),
         # button hole + finger dimple
-        zbox(-RO - 1, -RI + 1, -1.8, 1.8, Z_MID - 1.0, Z_MID + 1.0),
-        Pos(-RO - 1, 0, Z_MID) * Rot(0, 90, 0) * Cylinder(3.2, 1.6 + WALL - 1.8, align=MIN),   # same plunger reveal as v7
+        Pos(-RO - 1, 0, Z_MID) * Rot(0, 90, 0) * Cylinder(BTN_HOLE_D / 2, RO - RI + 2, align=MIN),
+        Pos(-RO - 1, 0, Z_MID) * Rot(0, 90, 0) * Cylinder(
+            BTN_DIMPLE_D / 2, BTN_X_OUT - BTN_PLUNGER[0] + BTN_REVEAL + RO + 1, align=MIN),
         # key ring / chain slot
         Pos(0, KEY_SLOT_CY, -1) * extrude(
-            RectangleRounded(KEY_SLOT_L, KEY_SLOT_W, KEY_SLOT_W / 2 - 0.05), H + 2),
+            RectangleRounded(KEY_SLOT_L, KEY_SLOT_W, KEY_SLOT_W / 2 - 0.05), HH + 2),
         # screw pilots
         *[zcyl(x, y, PILOT_D / 2, COVER_T - 1, COVER_T + PILOT_DEPTH) for x, y in SCREWS],
     ]
     # motor locating ring on the lug front skin, wire gap to the side; flattened where it would hit the tab tip
-    zf = z(D_PCB_FRONT)
+    zf = zd(D_PCB_FRONT)
     ring = zcyl(0, MOTOR_Y, MOTOR_D / 2 + 1.05, zf - 1.0, zf + 0.1).cut(
         zcyl(0, MOTOR_Y, MOTOR_D / 2 + 0.25, zf - 2, zf + 1),
         zbox(0, MOTOR_WIRE_SIDE * 7, MOTOR_Y - 2.5, MOTOR_Y + 2.5, zf - 2, zf + 1),
         zbox(-7, 7, MOTOR_Y - 7, TAB_TOP, zf - 2, zf + 1))
     return body.cut(*cuts).fuse(ring).clean()
+
+
+def usb_plug():
+    """Sacrificial plug in the USB hole, print-only: carries the hole's print roof (like a support Z-gap). Two tabs
+    at the hidden inner end tie it to the hole wall; push it out from inside with a small screwdriver, then trim the tabs."""
+    w, h = USB_HOLE
+    y_in = USB_FACE_Y + 1.53 - XIAO_FIT - 0.05     # stops at the XIAO pocket (no hole wall behind that)
+    plug = (Pos(0, y_in, Z_USB) * extrude(Plane.XZ * SlotOverall(w - 2 * PLUG_GAP_SIDE, h - 2 * PLUG_GAP_Z), 3)
+            & zcyl(0, 0, RO, 0, HH))                  # flush with the outer surface
+    top = Z_USB + h / 2                              # model +Z face = print floor (front face is on the bed)
+    tabs = [zbox(s * 2.4, s * 2.8, y_in - 0.6, y_in, top - PLUG_GAP_Z - 0.1, top + 0.1) for s in (-1, 1)]
+    return plug.fuse(*tabs)
 
 
 # ---------------------------------------------------------------- back cover (carries the old midframe deck features)
@@ -286,6 +319,7 @@ def make_back_cover():
              for s in (-1, 1)]
     cover = cover.fuse(*adds).clean()
     cuts = [battery_switch_slot(-1, COVER_T + 1),
+            zbox(-BAT_W / 2 - 0.25, BAT_W / 2 + 0.25, BAT_Y0, BAT_Y0 + BAT_L, Z_DF - BAT_SINK, Z_DF + 0.1),   # battery pocket
             Pos(0, KEY_SLOT_CY, -1) * extrude(RectangleRounded(KEY_SLOT_L, KEY_SLOT_W, KEY_SLOT_W / 2 - 0.05), COVER_T + 2),
             # reset access: a pin through the cover presses the XIAO reset (bootloader / hung firmware)
             zcyl(XIAO_RST_X, USB_FACE_Y + XIAO_RST_DY, 1.0, -1, Z_DF + 1)]
@@ -306,11 +340,35 @@ def battery_switch_slot(z0, z1):
 # ---------------------------------------------------------------- components
 def make_button():
     bx, by, bz = BTN_BODY
-    px, py, pz = BTN_PLUNGER
-    x_out = -(math.sqrt(RI**2 - (by / 2) ** 2) - 0.05)
+    pl, pd = BTN_PLUNGER
+    x_out = BTN_TIP_X + BTN_PLUNGER[0]      # button body front face: plunger tip sits BTN_GAP_IN behind the bore wall
     body = zbox(x_out, x_out + bx, -by / 2, by / 2, Z_MID - bz / 2, Z_MID + bz / 2)
-    plunger = zbox(x_out - px, x_out + 0.1, -py / 2, py / 2, Z_MID - pz / 2, Z_MID + pz / 2)
+    plunger = Pos(x_out + 0.1, 0, Z_MID) * Rot(0, -90, 0) * Cylinder(pd / 2, pl + 0.1, align=MIN)
     return body.fuse(plunger)
+
+
+BTN_GAP_IN = 1.0             # measured 1-1.5: bore wall (at the button) -> the button's pressable plunger tip, inward
+CAP_STEM_D, CAP_FL_D, CAP_FL_T, CAP_BOSS_D = 3.7, 5.4, 0.6, 3.0   # stem in the Ø4.1 hole | retaining flange inside | boss on the plunger
+CAP_PROUD = -0.2             # stem tip 0.2 below the skin, inside the finger dimple
+BTN_TIP_X = -(RI - BTN_GAP_IN)                       # plunger tip x (pressed face of the button)
+CAP_FL_X = -math.sqrt(RI**2 - (CAP_FL_D / 2) ** 2) + 0.05   # flange rests on the bore wall (0.05 clear at its edges)
+
+
+def make_button_cap_local():
+    """Press pin, printed flange-down (z=0 = boss face on the plunger tip, +z outward). Fits from inside, before the button:
+    stem through the wall hole, flange behind the wall keeps it in, boss bridges the 1-1.5 gap to the plunger."""
+    z_fl0 = BTN_TIP_X - (CAP_FL_X + CAP_FL_T)         # boss length (flange inner face)
+    z_fl1 = z_fl0 + CAP_FL_T
+    z_tip = BTN_TIP_X - (-RO - CAP_PROUD)
+    r = CAP_STEM_D / 2
+    return (Cylinder(CAP_BOSS_D / 2, z_fl0 + 0.1, align=MIN)
+            .fuse(Pos(0, 0, z_fl0) * Cylinder(CAP_FL_D / 2, CAP_FL_T, align=MIN),
+                  Pos(0, 0, z_fl1 - 0.1) * Cylinder(r, z_tip - z_fl1 - 0.2, align=MIN),
+                  Pos(0, 0, z_tip - 0.3) * Cone(r, r - 0.3, 0.3, align=MIN)))
+
+
+def make_button_cap():
+    return Pos(BTN_TIP_X, 0, Z_MID) * Rot(0, -90, 0) * make_button_cap_local()
 
 
 def make_xiao():
@@ -329,10 +387,10 @@ def make_battery_switch():
 
 if __name__ == "__main__":
     parts = {"front_housing": make_front_housing(), "back_cover": make_back_cover()}
-    others = {"button": make_button(), "battery_switch": make_battery_switch(), "xiao": make_xiao(),
-              "battery": zbox(-BAT_W / 2, BAT_W / 2, BAT_Y0, BAT_Y0 + BAT_L, Z_DF, Z_DF + BAT_T + BAT_SWELL),
-              "motor": zcyl(0, MOTOR_Y, MOTOR_D / 2, z(D_PCB_FRONT) - MOTOR_T, z(D_PCB_FRONT)),
-              "display_pcb": zcyl(0, 0, DISP_PCB_D / 2, z(D_PCB_BACK), z(D_PCB_FRONT)),
+    others = {"button": make_button(), "button_cap": make_button_cap(), "battery_switch": make_battery_switch(), "xiao": make_xiao(),
+              "battery": zbox(-BAT_W / 2, BAT_W / 2, BAT_Y0, BAT_Y0 + BAT_L, Z_DF - BAT_SINK, Z_DF - BAT_SINK + BAT_T + BAT_SWELL),
+              "motor": zcyl(0, MOTOR_Y, MOTOR_D / 2, zd(D_PCB_FRONT) - MOTOR_T, zd(D_PCB_FRONT)),
+              "display_pcb": zcyl(0, 0, DISP_PCB_D / 2, zd(D_PCB_BACK), zd(D_PCB_FRONT)),
               "screws": Compound([zcyl(x, y, SCREW_D / 2, CB_DEPTH, CB_DEPTH + SCREW_L) for x, y in SCREWS])}
     assert CB_DEPTH + SCREW_L <= COVER_T + PILOT_DEPTH
     names, everything = list(parts) + list(others), {**parts, **others}
@@ -348,11 +406,13 @@ if __name__ == "__main__":
     out = HERE / "print"
     out.mkdir(exist_ok=True)
     for name, part in parts.items():
-        part = Rot(180, 0, 0) * part if name == "front_housing" else part    # front face on the bed
+        if name == "front_housing":
+            part = Rot(180, 0, 0) * part.fuse(usb_plug()).clean()   # front face on the bed; plug only in the print
         bb = part.bounding_box()
         part = Pos(-bb.center().X, -bb.center().Y, -bb.min.Z) * part
         export_stl(part, str(out / f"v7s_{name}.stl"), tolerance=0.01, angular_tolerance=0.1)
         print(f"{name}: {bb.size.X:.1f} x {bb.size.Y:.1f} x {bb.size.Z:.1f} mm  vol={part.volume:.0f} mm3")
-    print(f"H={H:.2f}  bore=Ø{2 * RI:.2f}  OD={2 * RO:.2f}  boss reach r={SCREW_RR + BOSS_R:.2f}  "
+    export_stl(make_button_cap_local(), str(out / "v7s_button_cap.stl"), tolerance=0.01, angular_tolerance=0.1)
+    print(f"H={H:.2f}  HH={HH:.2f}  bore=Ø{2 * RI:.2f}  OD={2 * RO:.2f}  boss reach r={SCREW_RR + BOSS_R:.2f}  "
           f"length={RO + LUG_TOP:.2f}  lug_width={2 * LUG_HALF:.2f}  screws={[(round(x, 2), round(y, 2)) for x, y in SCREWS]}")
     print("interference:", "none" if not bad else "\n  " + "\n  ".join(bad))
