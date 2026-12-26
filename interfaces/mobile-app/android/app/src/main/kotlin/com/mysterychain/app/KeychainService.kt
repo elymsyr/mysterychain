@@ -39,6 +39,8 @@ import kotlin.concurrent.thread
 // On every connect it sends #time and the weather (Weather.kt; again every hour while connected), and Bridge replays
 // the ringing call and the playing song. The board's lines go to the app while it's open (MainActivity's event
 // channel); the last stats, settings and best are kept for when it opens.
+// The keychain takes one phone, its owner's: the first line is #hello, nothing else counts until it answers "welcome".
+// A new phone has to be accepted with two taps on the keychain, then the two pair (Bluetooth bond); see answer().
 // Protocol: interfaces/watch/README.md#protocol.
 @SuppressLint("MissingPermission") // start() checks BLUETOOTH_CONNECT; the service doesn't run without it
 class KeychainService : Service() {
@@ -52,6 +54,8 @@ class KeychainService : Service() {
         private val main = Handler(Looper.getMainLooper())
         private const val WX_EVERY_MS = 3_600_000L // weather refresh while connected
         private const val WX_FRESH_MS = 1_800_000L // a forecast this young is sent again as it is
+        private const val HELLO_AGAIN_MS = 4_000L // no answer to #hello
+        private const val BUSY_MS = 30_000L // the keychain is in pairing mode for another phone
 
         @Volatile var live: KeychainService? = null
         var sink: EventChannel.EventSink? = null // the app, while it's open; main thread only
@@ -71,8 +75,16 @@ class KeychainService : Service() {
             if (on) start(c) else c.stopService(Intent(c, KeychainService::class.java))
         }
 
+        // The keychain's "denied" or "refused": the link rests, also after a restart, until Pair is tapped again
+        private fun turnedAway(c: Context) = c.getSharedPreferences("link", Context.MODE_PRIVATE).getString("turnedAway", "")!!
+
+        fun tryAgain(c: Context) {
+            c.getSharedPreferences("link", Context.MODE_PRIVATE).edit().remove("turnedAway").apply()
+            start(c)
+        }
+
         fun start(c: Context) {
-            if (live != null || !on(c) || board(c) == null || !permitted(c)) return
+            if (live != null || !on(c) || board(c) == null || !permitted(c) || turnedAway(c) != "") return
             try {
                 c.startForegroundService(Intent(c, KeychainService::class.java))
             } catch (e: IllegalStateException) { // a background start Android refused: the next trigger tries again
@@ -85,6 +97,7 @@ class KeychainService : Service() {
             "service" to on(c),
             "bluetooth" to (c.getSystemService(BluetoothManager::class.java).adapter?.isEnabled == true),
             "connected" to (live?.ready == true),
+            "pairing" to turnedAway(c).ifEmpty { live?.pairing ?: "" },
             "synced" to (live?.synced ?: 0L),
             "location" to Weather.permitted(c),
             "weather" to (live?.wx ?: ""),
@@ -94,8 +107,13 @@ class KeychainService : Service() {
     }
 
     private var gatt: BluetoothGatt? = null
-    private var rx: BluetoothGattCharacteristic? = null // non-null = connected and ready
-    val ready get() = rx != null
+    private var rx: BluetoothGattCharacteristic? = null // non-null = connected and listening to the board
+    @Volatile var ready = false // ... and the board said welcome
+        private set
+    @Volatile var pairing = "" // where pairing stands: ask, accepted or busy (answer())
+        private set
+    private val again = Runnable { subscribe() }
+    private val retry = Runnable { connect() }
     var synced = 0L // when the board last got the time, ms
     @Volatile var wx: String? = null // the last forecast sent (Weather.KINDS), and when it was fetched (ms)
     @Volatile var wxPlace: String? = null
@@ -109,6 +127,10 @@ class KeychainService : Service() {
 
     private val btState = object : BroadcastReceiver() { // Bluetooth off kills the GATT client: start over when it's back
         override fun onReceive(c: Context, i: Intent) {
+            if (i.action == BluetoothDevice.ACTION_BOND_STATE_CHANGED) { // paired: say hello again, now with the key
+                if (gatt?.device?.bondState == BluetoothDevice.BOND_BONDED && !ready) subscribe()
+                return
+            }
             when (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, 0)) {
                 BluetoothAdapter.STATE_ON -> connect()
                 BluetoothAdapter.STATE_OFF -> { close(); changed() }
@@ -131,7 +153,7 @@ class KeychainService : Service() {
             return
         }
         live = this
-        registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
+        registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED).apply { addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED) })
         observe()
         connect()
     }
@@ -188,21 +210,94 @@ class KeychainService : Service() {
 
     @Synchronized
     private fun close() {
+        main.removeCallbacks(retry)
         gatt?.close()
         gatt = null
+        dropped()
+    }
+
+    private fun dropped() { // the link is gone
+        main.removeCallbacks(again)
         rx = null
+        ready = false
+        pairing = ""
         queue.clear()
         busy = false
+    }
+
+    // Listen to the board; once that's written (onDescriptorWrite) say hello. Repeated until it answers: starting the
+    // encryption can reset the subscription on the board, and the answer with it.
+    @Synchronized
+    @Suppress("DEPRECATION") // the new writeDescriptor overload is API 33+
+    private fun subscribe() {
+        val g = gatt ?: return
+        val tx = g.getService(uart)?.getCharacteristic(txUuid) ?: return
+        g.setCharacteristicNotification(tx, true)
+        val d = tx.getDescriptor(cccd) ?: return
+        d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        g.writeDescriptor(d)
+        main.removeCallbacks(again)
+        main.postDelayed(again, HELLO_AGAIN_MS)
+    }
+
+    // The board's answer to #hello; false: some other line. Main thread.
+    @Synchronized
+    private fun answer(t: String): Boolean {
+        when (t) {
+            "welcome" -> if (!ready) welcome()
+            "ask" -> { // it shows this phone's name and waits for two taps
+                pairing = t
+                forget() // a key from before is no use there; without it the link drops and asks once more
+            }
+            "accepted" -> {
+                pairing = t
+                gatt?.device?.createBond() // then ACTION_BOND_STATE_CHANGED
+            }
+            "busy" -> { // we're the owner, but it's looking for a new phone: leave it alone for a while
+                close()
+                pairing = t
+                main.postDelayed(retry, BUSY_MS)
+            }
+            "denied", "refused" -> { // another phone's keychain / one tap, or no answer
+                forget()
+                getSharedPreferences("link", Context.MODE_PRIVATE).edit().putString("turnedAway", t).apply()
+                stopSelf()
+            }
+            else -> return false
+        }
+        main.removeCallbacks(again)
+        changed()
+        return true
+    }
+
+    private fun forget() { // no public call for this before Android 16
+        val d = gatt?.device ?: return
+        if (d.bondState == BluetoothDevice.BOND_BONDED) {
+            runCatching { d.javaClass.getMethod("removeBond").invoke(d) }.onFailure { Log.w(TAG, "removeBond: $it") }
+        }
+    }
+
+    private fun welcome() {
+        ready = true
+        pairing = ""
+        val now = System.currentTimeMillis()
+        send("#time ${now / 1000} ${TimeZone.getDefault().getOffset(now) / 60000}")
+        synced = now
+        main.post { weather() }
+        main.post { Bridge.live?.replay() } // the ringing call and the playing song
     }
 
     // One message to the board; false: not connected, dropped (a stale call or song is no use later)
     @Synchronized
     fun send(s: String): Boolean {
-        Log.i(TAG, (if (rx == null) "dropped " else "send ") + s)
-        if (rx == null) return false
+        Log.i(TAG, (if (ready) "send " else "dropped ") + s)
+        if (ready) write(s)
+        return ready
+    }
+
+    private fun write(s: String) {
         queue.addLast("$s\n") // \n: back-to-back writes never merge on the board
         if (!busy) next()
-        return true
     }
 
     @Synchronized
@@ -249,9 +344,7 @@ class KeychainService : Service() {
                 if (state == BluetoothProfile.STATE_CONNECTED) {
                     if (!g.requestMtu(247)) g.discoverServices() // long messages go in one write (board uses 247 too)
                 } else {
-                    rx = null
-                    queue.clear()
-                    busy = false
+                    dropped()
                     changed()
                     g.connect() // in the background: Android connects whenever the board is back in range
                 }
@@ -262,28 +355,17 @@ class KeychainService : Service() {
             g.discoverServices()
         }
 
-        @Suppress("DEPRECATION") // the new writeDescriptor overload is API 33+
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            synchronized(this@KeychainService) {
-                if (g != gatt) return
-                val tx = g.getService(uart)?.getCharacteristic(txUuid) ?: return
-                g.setCharacteristicNotification(tx, true)
-                val d = tx.getDescriptor(cccd) ?: return
-                d.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                g.writeDescriptor(d) // ready once it's written: onDescriptorWrite
-            }
+            synchronized(this@KeychainService) { if (g == gatt) subscribe() }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
             synchronized(this@KeychainService) {
                 if (g != gatt) return
                 rx = g.getService(uart)?.getCharacteristic(rxUuid) ?: return
-                val now = System.currentTimeMillis()
-                send("#time ${now / 1000} ${TimeZone.getDefault().getOffset(now) / 60000}")
-                synced = now
-                changed()
-                main.post { weather() }
-                main.post { Bridge.live?.replay() } // the ringing call and the playing song
+                if (ready) return
+                val key = if (g.device.bondState == BluetoothDevice.BOND_BONDED) 1 else 0
+                write("#hello $key ${(bt?.name ?: Build.MODEL).replace('\n', ' ').take(24)}") // the name shows on the keychain
             }
         }
 
@@ -300,6 +382,7 @@ class KeychainService : Service() {
             val lines = String(c.value).split('\n').map { it.trim() }.filter { it.isNotEmpty() } // one notify may hold several
             main.post {
                 for (t in lines) {
+                    if (answer(t)) continue
                     if (t.startsWith("stats ") || t.startsWith("settings ") || t.startsWith("best ")) kept[t.substringBefore(' ')] = t
                     if (t.startsWith("media ")) Bridge.live?.media(t.substring(6)) // the board's button on its music screen
                     sink?.success(mapOf("line" to t))

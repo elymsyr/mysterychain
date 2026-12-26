@@ -5,8 +5,9 @@
 // phone as "button N" / "shake N".
 // Button tap: the character cheers; once the phone has sent the time, the clock shows in the bubble (pets: with the
 // weather icon once the phone has sent the forecast).
-// Button held 3 s: off. Hold ~1 s to turn on again; plugging in USB also turns it on.
-// pets.h holds the five pets, the cat, Pavi, Nausicaa, Gandalf and Sauron; the phone picks the look (#set scene). The pets (SCENE_PET): stats saved in flash, double tap = feed, triple tap = next look, hold 1-3 s = the look's game,
+// Button held 3 s: off. Hold ~1 s to turn on again; plugging in USB also turns it on. Held 3 s from off: pairing mode.
+// One owner phone (pairing.h): any other is turned away, until pairing mode and two taps on the button accept a new one.
+// pets.h holds the five pets, the cat, Pavi, Nausicaa, Gandalf and Sauron; the phone picks the look (#set scene). The pets (SCENE_PET): stats saved in flash, double tap = feed, hold 1-3 s = the look's game,
 // double tap on the case = petting, IMU step counter, settings from the app, sky follows the clock, and a music
 // screen while the phone plays music (the character travels, the title scrolls over the sky; tap = play/pause, double tap =
 // next track).
@@ -20,10 +21,12 @@
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
 #include "battery.h"
+#include "pairing.h"
 #include "pets.h"  // the scene: pets.h (all five, picked from the phone), cat.h, pavi.h or nausicaa.h alone
 
 const uint8_t TFT_CS = D1, TFT_DC = D2, TFT_RST = D3, MOTOR = D6, BTN = D0, DISP_PWR = D7;
 const uint32_t ON_HOLD_MS = 1000, OFF_HOLD_MS = 3000;  // power button, see powerOff()
+const uint32_t PAIR_HOLD_MS = 3000;        // the power-on hold goes on this long: pairing mode
 const uint32_t SPI_HZ = 32000000;          // if the image glitches: 16000000 (~17 fps)
 const int SC = 240 / scene::N, BAND = 8;   // 3x scale; strip of 8 logical rows = 11.5 KB (any view size is stretched to 240)
 
@@ -40,7 +43,7 @@ const uint32_t CALL_MS = 45000;      // a call rings at most this long if "#call
 const uint32_t MUSIC_PAUSE_MS = 60000;  // pet scenes: paused music keeps its screen this long, so a tap can resume it
 // Pet scene only:
 const uint32_t GAME_HOLD_MS = 1000;  // hold the button this long and release: runner game (a buzz says "release now")
-const uint32_t TAP_WAIT_MS = 300;    // a button tap waits this long for another one (double tap = feed, triple = next look)
+const uint32_t TAP_WAIT_MS = 300;    // a button tap waits this long for another one (double tap = feed)
 const uint32_t SHAKE_WAIT_MS = 400;  // a shake is decided this late: a double tap on the case inside it is petting
 const uint32_t TAP_GAP_MS = 120;     // case taps closer than this are one knock ringing through the case, not a double
 const uint32_t TAP_GUARD_MS = 500;   // case taps this soon after a button press are the button's click, not petting
@@ -112,9 +115,9 @@ void show(uint32_t pulses, uint8_t color = scene::INK, bool react = true) {  // 
   Serial.printf("screen: %s\n", msg);
 }
 
-void tell(const char *s) {  // to the serial monitor and, if connected, the phone
+void tell(const char *s) {  // to the serial monitor and, if it's connected, the owner's phone
   Serial.print(s);
-  if (Bluefruit.connected()) bleuart.write(s, strlen(s));
+  if (pairing::linked()) bleuart.write(s, strlen(s));
 }
 
 void showClock() {
@@ -355,30 +358,16 @@ bool musicScreen(uint32_t now) {  // playing, or paused a short while: the title
   return track[0] && (playing || now - pausedT < MUSIC_PAUSE_MS) && !finding && !scene::game.on;
 }
 
-#ifdef SCENE_PICK
-const uint8_t MAX_TAPS = 3;
-#else
-const uint8_t MAX_TAPS = 2;  // no look to switch: a double tap feeds at once
-#endif
-void tapAction(uint8_t n) {  // a run of short button presses, once it's over
-  if (n <= 2 && musicScreen(millis())) {  // music: tap = play/pause, double tap = next track (the phone does it)
+void tapAction(uint8_t n) {  // one or two short button presses, once it's clear which
+  if (pairing::tap(n, millis())) return;
+  if (musicScreen(millis())) {  // music: tap = play/pause, double tap = next track (the phone does it)
     tell(n == 1 ? "media toggle\n" : "media next\n");
     scene::cheer();
   } else if (n == 1) {
     batT = millis();
     if (syncLocal) showClock();
     scene::cheer();
-  } else if (n == 2) feed();
-#ifdef SCENE_PICK
-  else {  // triple tap: the next look, its name in the bubble
-    pet::s.scene = (pet::s.scene + 1) % scene::COUNT;
-    pickScene();
-    snprintf(msg, sizeof msg, "%s", pet::s.names[pet::s.scene]);
-    show(1, scene::INK, false);
-    petSave();
-    sendSettings();
-  }
-#endif
+  } else feed();
 }
 
 void retint() {  // sky colors for the current minute (night look without a clock) and the weather
@@ -515,7 +504,61 @@ void bleDark(bool dark) {  // dark: slave latency, the radio wakes ~every 240 ms
   if (Bluefruit.connected()) Bluefruit.Connection(Bluefruit.connHandle())->requestConnectionParameter(24, dark ? BLE_DARK_LATENCY : 0, 400);
 }
 
+// ---- The link: who is connected and whether it's the owner's phone (pairing.h) ----
+volatile uint32_t linkGen;  // counts connects and disconnects: the loop can't miss a quick change of phones
+
+void linkChanged() {
+  linkGen++;
+  xSemaphoreGive(wakeSem);  // dark: don't wait for the next look
+}
+void onConnect(uint16_t) { linkChanged(); }
+void onDisconnect(uint16_t, uint8_t) { bleuart.flush(), linkChanged(); }
+
+// Bluefruit agrees to pair with anyone who asks, and would save their key over the owner's: hang up instead, unless the
+// button has just accepted this phone.
+void onBleEvent(ble_evt_t *e) {
+  if (e->header.evt_id == BLE_GAP_EVT_SEC_PARAMS_REQUEST && !pairing::accepted())
+    sd_ble_gap_disconnect(e->evt.gap_evt.conn_handle, BLE_HCI_REMOTE_USER_TERMINATED_CONNECTION);
+}
+
+BLEConnection *conn() { return Bluefruit.Connection(Bluefruit.connHandle()); }  // null: none
+
+bool owned() {  // the keychain has a phone: its key is the file in Bluefruit's folder
+  using namespace Adafruit_LittleFS_Namespace;
+  File dir(BOND_DIR_PRPH, FILE_O_READ, InternalFS), f(InternalFS);
+  bool any = false;
+  while (!any && (f = dir.openNextFile(FILE_O_READ))) any = f.size() > sizeof(bond_keys_t), f.close();
+  dir.close();
+  return any;
+}
+
+void hello(const char *arg) {  // "#hello <0|1> <phone's name>", the first line from every phone
+  char ascii[32];
+  toAscii((const uint8_t *)arg, strlen(arg), ascii, sizeof ascii);
+  bond_keys_t keys;
+  BLEConnection *c = conn();
+  bool key = c && pairing::st == pairing::HELLO && c->loadBondKey(&keys);  // later it would undo a key still being saved
+  pairing::hello(ascii, key, owned(), millis());
+}
+
+void linkTick(uint32_t now) {
+  BLEConnection *c = conn();
+  pairing::tick(now, c && c->secured() && c->bonded());
+  if (pairing::forget) pairing::forget = false, Bluefruit.Periph.clearBonds();
+  if (pairing::encrypt) {
+    pairing::encrypt = false;
+    if (c) c->requestPairing();  // the phone has the key: it encrypts, nothing is asked
+  }
+  // Encryption can reset the phone's subscription (Bluefruit): the line waits until it subscribes again
+  if (pairing::say && bleuart.write(pairing::say, strlen(pairing::say))) pairing::say = nullptr;
+  if (pairing::drop) {
+    pairing::drop = false;
+    if (c) c->disconnect();
+  }
+}
+
 // One message from the phone (rx has room for the terminating 0). Commands:
+//   #hello <0|1> <name>               the phone introduces itself (pairing.h); nothing else counts before it's welcome
 //   #time <unix s> <utc offset min>   set the clock (the app sends it on every connect)
 //   #find  /  #find 0                 start / stop find
 //   #heart                            hearts in the bubble
@@ -528,6 +571,8 @@ void receive(uint8_t *rx, int n) {
   const char *s = (const char *)rx;
   unsigned long unix;
   long ofs;
+  if (!strncmp(s, "#hello ", 7)) return hello(s + 7);
+  if (!pairing::linked()) return pairing::stranger(millis());
   if (sscanf(s, "#time %lu %ld", &unix, &ofs) == 2) {
     syncLocal = unix + ofs * 60, syncMs = millis();
     Serial.println("clock synced");
@@ -641,7 +686,20 @@ void marquee(const char *s, uint32_t t0, uint32_t now) {
   gfx.clipL = 0, gfx.clipR = scene::N;
 }
 
+void askPanel(uint32_t now) {  // pairing: who asks, and what the button answers
+  const int L = 6, Y = 13, W = 68, H = 50;
+  gfx.fillRoundRect(L, Y, W, H, 5, scene::INK);
+  gfx.fillRoundRect(L + 1, Y + 1, W - 2, H - 2, 4, scene::CREAM);
+  bubble(pairing::name, scene::INK, pairing::t, now, Y + 13);
+  auto line = [](const char *s, int y) { gfx.setCursor(41 - strlen(s) * 3, y), gfx.print(s); };
+  line("Pair with", Y + 4);
+  line("2 taps yes", Y + 29);
+  line("1 tap no", Y + 39);
+}
+
 void drawBubble(uint32_t now) {
+  if (pairing::asking()) return askPanel(now);
+  if (pairing::showing()) return bubble("Pairing", scene::INK, 0, now);
 #ifdef SCENE_PET
   int y = scene::game.on ? scene::game.labelY : 11;
 #else
@@ -668,7 +726,7 @@ void wdtStart() {
   NRF_WDT->TASKS_START = 1;
 }
 
-// Power: daily on/off is the button (the battery switch on the back stays on). Hold the button OFF_HOLD_MS to turn off, about ON_HOLD_MS to turn on
+// Power: daily on/off is the button (the battery switch on the back stays on). Hold the button OFF_HOLD_MS to turn off, about ON_HOLD_MS to turn on (PAIR_HOLD_MS: in pairing mode)
 // (electronics/tests/t10_power). Off = display cut by Q2 + System OFF, a few uA; waking is a reset.
 void displayOff() {  // display pins LOW first so they don't feed the display, then cut its power
   if (!dispOn) return;
@@ -826,6 +884,9 @@ void setup() {
   Bluefruit.begin();
   Bluefruit.setTxPower(-4);  // smaller radio pulses; 0 dBm if the closed-case range falls short
   Bluefruit.setName("MysteryChain");
+  Bluefruit.Periph.setConnectCallback(onConnect);
+  Bluefruit.Periph.setDisconnectCallback(onDisconnect);
+  Bluefruit.setEventCallback(onBleEvent);
   bleuart.begin();
   Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
   Bluefruit.Advertising.addTxPower();
@@ -834,7 +895,6 @@ void setup() {
   Bluefruit.Advertising.restartOnDisconnect(true);
   Bluefruit.Advertising.setInterval(32, 1600);  // 20 ms for the first 30 s, then 1 s (was 152.5 ms): the phone reconnects within ~1 s
   Bluefruit.Advertising.start(0);
-  while (digitalRead(BTN) == LOW) delay(10);  // the power-on hold is not a press
   wdtStart();
 }
 
@@ -856,6 +916,12 @@ void loop() {
   static uint8_t rx[201];  // 200 bytes + the 0 receive() adds
   static int rxN = 0;
   static uint32_t rxT = 0;
+  static uint32_t gen = 0;
+  if (gen != linkGen) {  // a phone came or went: whoever is there now starts from hello
+    gen = linkGen, rxN = 0;
+    if (Bluefruit.connected()) pairing::connected(now);
+    else pairing::disconnected();
+  }
   bool got = false;
   while (bleuart.available()) {
     int c = bleuart.read();
@@ -864,9 +930,10 @@ void loop() {
     else if (rxN) receive(rx, rxN), rxN = 0;
   }
   if (!got && rxN && now - rxT >= RX_GAP_MS) receive(rx, rxN), rxN = 0;
+  linkTick(now);
 
   static bool wasConn = false;
-  if (bool(Bluefruit.connected()) != wasConn) {
+  if (pairing::linked() != wasConn) {
     wasConn = !wasConn;
     if (wasConn && !dispOn) bleDark(true);
     if (!wasConn && playing) playing = false, pausedT = now;  // the phone can't say it stopped any more
@@ -877,18 +944,33 @@ void loop() {
   static uint32_t presses = 0;
   static bool btnPrev = HIGH;
   bool btn = digitalRead(BTN);  // loop is ~45 ms: debounces itself
+  static bool bootHold = btn == LOW;  // still the hold that turned it on: not a press, but going on it opens pairing mode
+  if (bootHold) {
+    if (btn == HIGH) bootHold = false;
+    else if (millis() >= PAIR_HOLD_MS && !pairing::open) pairing::start(now), buzz(1);
+    btn = HIGH;
+  }
   bool changed = btn != btnPrev, pressed = changed && btn == LOW;
   btnPrev = btn;
 #ifdef SCENE_PET
   bool released = changed && btn == HIGH;
   static uint32_t btnT = 0;  // last button edge, for TAP_GUARD_MS
   if (pressed || released) btnT = now;
-  // Tap: clock after TAP_WAIT_MS; double tap: feed; triple tap (pets.h): next look; hold 1-3 s and release: game; hold 3 s: off.
+  // Tap: clock after TAP_WAIT_MS; double tap: feed; hold 1-3 s and release: game; hold 3 s: off. Pairing: see pairing::tap.
   // In the game: the button is the jump (held = higher; Pavi steers by tilt instead, Nausicaa steers by tilt and fires), a press after a game over restarts, hold 3 s leaves.
   static uint32_t downT = 0, tapT = 0;
   static uint8_t taps = 0;  // short presses in this run, each within TAP_WAIT_MS of the last
   static bool tapPending = false, consumed = false, longBuzzed = false;  // consumed: this press is used up
   static bool reading = false;  // this press lights the screen for an unseen message: a short one is no tap
+  static bool wasAsking = false;
+  if (pairing::asking() != wasAsking) {
+    wasAsking = !wasAsking;
+    if (wasAsking) {  // taps from before the question don't answer it
+      taps = 0, tapPending = false, consumed = btn == LOW;
+      if (scene::game.on) scene::gameStop();
+      buzz(2);
+    }
+  }
   if (pressed) {
     downT = now, longBuzzed = false, consumed = false;
     if (finding) {  // the press that ends a find is not a normal press
@@ -921,7 +1003,7 @@ void loop() {
     }
   }
   if (btn == LOW && !consumed) {
-    if (!scene::game.on && !longBuzzed && now - downT >= GAME_HOLD_MS) longBuzzed = true, buzz(1);  // "release now"
+    if (!scene::game.on && !pairing::showing() && !longBuzzed && now - downT >= GAME_HOLD_MS) longBuzzed = true, buzz(1);  // "release now"
     if (now - downT >= OFF_HOLD_MS) {
       if (scene::game.on) scene::gameStop(), consumed = true;  // leave the game; no power-off until released
       else powerOff();
@@ -929,9 +1011,11 @@ void loop() {
   }
   if (released) {
     if (!consumed && !scene::game.on) {
-      if (now - downT >= GAME_HOLD_MS) taps = 0, startGame();
-      else if (reading) taps = 0;
-      else if (++taps >= MAX_TAPS) tapAction(taps), taps = 0;  // nothing longer to wait for
+      if (now - downT >= GAME_HOLD_MS) {
+        taps = 0;
+        if (!pairing::showing()) startGame();
+      } else if (reading) taps = 0;
+      else if (++taps >= 2) tapAction(taps), taps = 0;  // nothing longer to wait for
       else tapPending = true, tapT = now;
     }
     consumed = false;
@@ -947,7 +1031,7 @@ void loop() {
   if (pet::palDirty) pet::palDirty = false, buildPal();
   petTick(now);
 #else
-  if (pressed) {
+  if (pressed && !pairing::tap(pairing::asking() ? 2 : 1, now)) {  // shortcut: no double tap in these scenes, one press accepts a phone; add taps if one is ever shipped
     if (finding) {  // the press that ends a find is not a normal press
       find(false);
       tell("found\n");
@@ -975,7 +1059,7 @@ void loop() {
   bool still = e >= buzzN * buzzPer + MOTOR_MASK_MS;  // motor vibration must not count as a shake or a tap
 
   static uint32_t activeT = 0;  // last button edge (dark: only if the button wakes it); finding keeps the screen on
-  if ((changed && (dispOn || wakeBy(WAKE_BTN))) || finding) activeT = now;
+  if ((changed && (dispOn || wakeBy(WAKE_BTN))) || finding || pairing::showing()) activeT = now;
 #ifdef SCENE_PET
   if (!dispOn && imuOk && motionWake() && still) activeT = now;  // read even during a buzz: its latch must not wake later
 #endif
@@ -1021,7 +1105,8 @@ void loop() {
     if (unseen) unseen = false, msgT0 = millis();
   }
   if (!dispOn) {
-    xSemaphoreTake(wakeSem, pdMS_TO_TICKS(still && !finding ? DARK_WAIT_MS : 20));  // the motor runs: keep its pulses timed
+    bool settled = pairing::linked() || pairing::st == pairing::NONE;
+    xSemaphoreTake(wakeSem, pdMS_TO_TICKS(still && !finding && settled ? DARK_WAIT_MS : 20));  // the motor runs: keep its pulses timed
     t0 = now, n = 0;  // no fps catch-up spam on wake
     return;
   }

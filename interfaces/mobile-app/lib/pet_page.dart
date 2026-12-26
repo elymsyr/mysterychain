@@ -47,7 +47,7 @@ class _PetPageState extends State<PetPage> {
   Future<void> pair() async {
     if (await k.pair() || !mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Not paired. Is the keychain on and close by?')));
+        .showSnackBar(const SnackBar(content: Text('No keychain found. Is it on and close by?')));
   }
 
   void openSettings() => Navigator.of(context)
@@ -139,8 +139,7 @@ class _PetPageState extends State<PetPage> {
                 Icon(Icons.circle, size: 8, color: connected ? ok : text3),
                 const SizedBox(width: 6),
                 Flexible(
-                  child: Text(
-                      connected && k.synced != null ? '${k.status} · clock synced ${hhmm(k.synced!)}' : k.status,
+                  child: Text(k.status,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 13, color: text2)),
                 ),
@@ -233,7 +232,17 @@ class _PetPageState extends State<PetPage> {
         else if (!k.bluetooth)
           setupRow(Icons.bluetooth_disabled, 'Bluetooth is off', 'Turn on', k.enableBluetooth)
         else if (!k.paired)
-          setupRow(Icons.link, 'Pair with your keychain', 'Pair', pair),
+          setupRow(Icons.link, 'Pair with your keychain', 'Pair', pair)
+        else if (k.pairing == 'denied')
+          setupRow(Icons.link_off, 'To use the keychain with this phone: turn it off, hold its button for 3 s, then', 'Pair', pair)
+        else if (k.pairing == 'refused')
+          setupRow(Icons.link_off, 'The keychain didn\'t accept this phone. Try again, then tap its button twice', 'Pair', pair)
+        else if (k.pairing == 'ask')
+          setupRow(Icons.touch_app_outlined, 'The keychain is asking about this phone. Tap its button twice to accept')
+        else if (k.pairing == 'accepted')
+          setupRow(Icons.touch_app_outlined, 'Accepted. If this phone asks to pair too, allow it')
+        else if (k.pairing == 'busy')
+          setupRow(Icons.touch_app_outlined, 'The keychain waits for a new phone. Tap its button once to come back to this one'),
         if (!k.access) setupRow(Icons.music_note_outlined, 'Show calls and music on the keychain', 'Allow', k.openAccess),
         if (k.paired && !k.location && k.picked.isEmpty) setupRow(Icons.wb_cloudy_outlined, 'Allow location for the weather on the keychain', 'Open', k.openAppInfo),
         if (k.autostart)
@@ -241,13 +250,13 @@ class _PetPageState extends State<PetPage> {
               () => k.openAppInfo(autostart: true)),
       ];
 
-  Widget setupRow(IconData icon, String text, String action, VoidCallback onTap) => Padding(
+  Widget setupRow(IconData icon, String text, [String? action, VoidCallback? onTap]) => Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 8, 6),
         child: Row(children: [
           Icon(icon, size: 18, color: text3),
           const SizedBox(width: 10),
           Expanded(child: Text(text, style: const TextStyle(fontSize: 13, color: text2))),
-          TextButton(onPressed: onTap, child: Text(action)),
+          if (action != null) TextButton(onPressed: onTap, child: Text(action)),
         ]),
       );
 
@@ -302,7 +311,7 @@ class _PetPageState extends State<PetPage> {
 
   Widget activity() => k.events.isEmpty
       ? const Center(
-          child: Text('No events yet.\nPress the button or shake the keychain.',
+          child: Text('Nothing yet.\nPress the button or shake the keychain.',
               textAlign: TextAlign.center, style: TextStyle(color: text3)))
       : ListView.builder(
           itemCount: k.events.length,

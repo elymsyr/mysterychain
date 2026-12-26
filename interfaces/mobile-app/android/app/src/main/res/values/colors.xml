@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Behind the character on the app icon -->
+<resources>
+    <color name="ic_cat">#7CC0E0</color>
+    <color name="ic_pavi">#F2B8C6</color>
+    <color name="ic_nausicaa">#A8D08D</color>
+    <color name="ic_gandalf">#5B7FA6</color>
+    <color name="ic_sauron">#B5371B</color>
+</resources>

@@ -8,7 +8,7 @@ Features planned for the prototype: what each does and what it depends on. How e
 - **BLE messaging:** Nordic UART, device name `MysteryChain`. Phone text scrolls in a speech bubble and the motor buzzes twice; button and shake events go to the phone. Commands start with `#` (O1, [protocol](../interfaces/watch/README.md#protocol)).
 - **Clock sync (A4), find (A3), quick reactions (A6):** see the tables below. Tested end to end on the bench PNP board (USB only, [T11](../electronics/bring-up.md)) with the app on 2026-10-15.
 - **Pets: cat and Pavi (K1–K7, S1, O2), coded 2026-10-15 (Pavi 2026-10-16), not yet tested on hardware:** stats saved in flash, moods and new animations, day/night sky, feeding, petting, steps, runner game, settings from the app, a music screen ([pets](../interfaces/watch/README.md#pets), screens: [day/night](mockups/pet_day_night.png), [animations](mockups/pet_animations.png), [game](mockups/pet_game.png), [app](mockups/app_pet_screens.png)). Both have the same animation set; PC clips of all of them come from `interfaces/watch/test/preview.cpp`. Tap threshold and step counting still need a check through the printed case.
-- **Android app:** pairs once (companion device dialog), keeps the link with the app closed, find, quick reactions, messages and an activity list, dark theme ([mobile app](../interfaces/mobile-app/), [screens](mockups/)). Tested on a Xiaomi Redmi Note 12.
+- **Android app:** pairs once (companion device dialog, then two taps on the keychain; one owner phone, encrypted link), keeps the link with the app closed, find, quick reactions, messages and an activity list, dark theme ([mobile app](../interfaces/mobile-app/), [screens](mockups/)). Tested on a Xiaomi Redmi Note 12.
 - **Background link (O3), incoming call (A2), now playing (A9), coded 2026-10-16, rebuilt the same day as a foreground service, not yet tested end to end:** caller name and ring buzz, the playing track in the bubble, with the app closed. Needs Android Notification access. On Xiaomi also Autostart and Battery saver "No restrictions".
 
 ## Planned features
@@ -48,7 +48,7 @@ IDs are used for cross-references: **A** = phone ↔ keychain, **K** = pet, **S*
 | S2 | Battery level | **Coded 2026-10-23, not yet tested on a LiPo.** Gauge on the screen (charging animation), off below 3.4 V without USB. The % goes to the app in `stats`; below `BAT_LOW_PCT` without USB the pet looks tired. On the LiPo: check `VBAT_CAL` with a multimeter. | LiPo, K1 |
 | S3 | Power saving | **Coded.** 20 s without the button: screen dark, board sleeps, BLE slave latency, IMU at 26 Hz; only the button wakes it (motion kept it lit in the pocket). Motor PWM stops between buzzes, QSPI flash asleep, −4 dBm, 1 s advertising. On the LiPo: measure the current and tune `IDLE_OFF_MS` / `BLE_DARK_LATENCY` for battery life. | LiPo |
 
-**Power on/off** is coded in every scene: the button does it (hold 3 s = off, ~1 s = on, USB plug-in = on). The battery switch on the back (under tape) is only for storage, water and hangs. It needs the display switch Q2 (AO3401A), now a required part; until Q2 is fitted, "off" leaves the backlight on. Not tested on hardware yet (bring-up T10).
+**Power on/off** is coded in every scene: the button does it (hold 3 s = off, ~1 s = on, 3 s = on in pairing mode, USB plug-in = on). The battery switch on the back (under tape) is only for storage, water and hangs. It needs the display switch Q2 (AO3401A), now a required part; until Q2 is fitted, "off" leaves the backlight on. Not tested on hardware yet (bring-up T10).
 
 **S3 is on hold** until the LiPo arrives. Off is not S3: off is a reset on wake, S3 keeps the pet running with the display dark.
 
@@ -83,7 +83,7 @@ flowchart TD
 | # | Topic | Options / notes | Decide by |
 | --- | --- | --- | --- |
 | 1 | Sharing the button (O4) | **Decided:** gestures (tap, double tap, hold 1–3 s, hold 3 s). | Done |
-| 2 | HID pairing (A7) | Only the camera shutter now (media keys go through the app). It needs bonding, which changes today's "connect from the app, no pairing" flow. Always on, or a setting? | Phase 4 |
+| 2 | HID pairing (A7) | Only the camera shutter now (media keys go through the app). The bonding it needs is there now (owner phone). Always on, or a setting? | Phase 4 |
 | 3 | Mini game (K7) | **Decided:** one-button runner, tap / hold for two jump heights. | Done |
 | 4 | Stats hit zero (K1) | **Decided:** the pet never dies, it just looks hungry, sad or sleepy. | Done |
 | 5 | Feeding source (K2) | **Decided:** button and app. | Done |

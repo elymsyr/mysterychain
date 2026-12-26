@@ -52,6 +52,30 @@ class MainActivity : FlutterActivity() {
         Weather.locate(this)
     }
 
+    override fun onStop() {
+        super.onStop()
+        icon()
+    }
+
+    // The app's icon is the chosen character: the manifest has a launcher alias for each. Changed only on the way out,
+    // since Android may close an app whose alias goes away while it's open.
+    private fun icon() {
+        val looks = listOf("cat", "pavi", "nausicaa", "gandalf", "sauron")
+        val look = Regex(" scene=(\\w+) ").find(KeychainService.live?.kept?.get("settings") ?: return)?.groupValues?.get(1)
+            ?.takeIf { it in looks } ?: return
+        for (l in looks.sortedBy { it != look }) { // the new one on first: never without an icon
+            val c = ComponentName(packageName, "com.mysterychain.app.look.$l")
+            val now = packageManager.getComponentEnabledSetting(c)
+            val on = now == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                now == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT && l == "cat" // as in the manifest
+            if (on != (l == look)) packageManager.setComponentEnabledSetting(
+                c,
+                if (l == look) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP,
+            )
+        }
+    }
+
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         val m = engine.dartExecutor.binaryMessenger
@@ -59,7 +83,10 @@ class MainActivity : FlutterActivity() {
             when (call.method) {
                 "status" -> result.success(status())
                 "send" -> result.success(KeychainService.live?.send(call.arguments as String) == true)
-                "pair" -> pair(result)
+                "pair" -> if (KeychainService.board(this) == null) pair(result) else { // known, but it turned this phone away
+                    KeychainService.tryAgain(this)
+                    result.success(true)
+                }
                 "openAccess" -> {
                     openAccess()
                     result.success(null)
@@ -150,7 +177,7 @@ class MainActivity : FlutterActivity() {
     private fun paired(ok: Boolean) {
         pairing?.success(ok) // once: a cancel can come as both a failure and a result
         pairing = null
-        if (ok) KeychainService.start(this)
+        if (ok) KeychainService.tryAgain(this)
     }
 
     // A paired companion app gets the system's prompt for its own listener; otherwise the list of all of them

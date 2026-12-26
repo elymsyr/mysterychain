@@ -23,13 +23,17 @@ class Keychain extends ChangeNotifier {
   Settings? settings;
   Map<String, int> best = {}; // each look's game high score
   bool ringing = false; // Find is running on the board
-  final events = <PetEvent>[];
+  final events = <PetEvent>[]; // the activity list, newest first
+  final lines = <({DateTime at, String text})>[]; // the board's last 200 lines as they came, newest first (developer options)
 
   // Setup steps; true until checked so nothing flashes
   bool get service => _s['service'] != false; // the link's on/off switch (settings)
   bool get permitted => _s['permitted'] != false;
   bool get bluetooth => _s['bluetooth'] != false;
   bool get paired => _s['paired'] != false;
+  // Pairing with the keychain (KeychainService.kt): ask, accepted, busy, denied, refused; '': nothing going on
+  String get pairing => _s['pairing'] as String? ?? '';
+  bool get turnedAway => pairing == 'denied' || pairing == 'refused'; // the link rests until Pair is tapped again
   bool get access => _s['access'] != false; // Notification access: calls and music
   bool get autostart => _s['autostart'] == true; // Xiaomi: Autostart and Battery saver not opened yet
   bool get location => _s['location'] != false; // the weather needs it
@@ -46,7 +50,7 @@ class Keychain extends ChangeNotifier {
       };
 
   String get status => !service
-      ? 'Link off'
+      ? 'Connection off'
       : !permitted
       ? 'Bluetooth permission needed'
       : !bluetooth
@@ -55,7 +59,14 @@ class Keychain extends ChangeNotifier {
               ? 'Not paired'
               : connected
                   ? 'Connected'
-                  : 'Searching…';
+                  : switch (pairing) {
+                      'ask' => 'Waiting for the keychain',
+                      'accepted' => 'Pairing…',
+                      'busy' => 'Keychain in pairing mode',
+                      'denied' => 'Paired with another phone',
+                      'refused' => 'Not accepted',
+                      _ => 'Searching…',
+                    };
 
   void start() {
     _sub = _events.receiveBroadcastStream().listen((e) {
@@ -83,7 +94,6 @@ class Keychain extends ChangeNotifier {
     if (was != null && weather != null && weather != wasWeather) log(Kind.sys, Icons.wb_cloudy_outlined, 'Weather: $weather');
     if (was == false && connected) {
       log(Kind.sys, Icons.link, 'Connected');
-      log(Kind.sys, Icons.schedule, 'Clock synced');
     } else if (was == true && !connected) {
       ringing = false;
       log(Kind.sys, Icons.link_off, 'Disconnected');
@@ -96,8 +106,21 @@ class Keychain extends ChangeNotifier {
     notifyListeners();
   }
 
+  static const _said = { // the board's events in plain words; a line that isn't here stays in [lines]
+    'fed': (Icons.restaurant, 'Ate'),
+    'full': (Icons.restaurant, 'Not hungry'),
+    'button': (Icons.pets, 'Button pressed'),
+    'shake': (Icons.pets, 'Shaken'),
+    'found': (Icons.pets, 'Found'),
+    'find timeout': (Icons.pets, 'Stopped ringing'),
+    'media toggle': (Icons.music_note_outlined, 'Play / pause'),
+    'media next': (Icons.music_note_outlined, 'Next song'),
+  };
+
   // One line from the board. stats/settings update the screen, the rest is logged.
   void onLine(String text) {
+    lines.insert(0, (at: DateTime.now(), text: text));
+    if (lines.length > 200) lines.removeLast();
     if (parseStats(text) case final s?) {
       stats = s;
     } else if (parseSettings(text) case final s?) {
@@ -108,13 +131,9 @@ class Keychain extends ChangeNotifier {
     } else if (parseGame(text) case final g?) {
       if (settings case final s?) best = {...best, s.scene: g.best};
       log(Kind.pet, Icons.sports_esports_outlined, 'Game: ${g.score} (best ${g.best})');
-    } else if (text == 'fed') {
-      log(Kind.pet, Icons.restaurant, 'Ate');
-    } else if (text == 'full') {
-      log(Kind.pet, Icons.restaurant, 'Not hungry');
     } else {
       if (text == 'found' || text == 'find timeout') ringing = false;
-      log(Kind.pet, Icons.pets, text);
+      if (_said[text] ?? _said[text.split(' ').first] case (final icon, final words)) log(Kind.pet, icon, words);
     }
     notifyListeners();
   }
@@ -152,7 +171,7 @@ class Keychain extends ChangeNotifier {
     log(Kind.sent, Icons.north_east, on ? 'Find' : 'Stop');
   }
 
-  // The system's pairing dialog; false: cancelled or no keychain found
+  // The system's pairing dialog, or, if this phone was turned away, another try; false: cancelled or no keychain found
   Future<bool> pair() async {
     final ok = await _link.invokeMethod<bool>('pair') ?? false;
     await refresh();

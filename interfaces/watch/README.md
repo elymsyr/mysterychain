@@ -15,7 +15,7 @@ Every scene behaves the same way (screens: [docs/mockups/device_screens.png](../
 - **Clock:** the app sends the phone's time on every connect. Kept until power-off; after that it's back on the next connect.
 - **Button** (D0): the character cheers, motor buzzes once, `button N` is sent to the phone. Once the clock is set, a tap also shows the time (`14:32`) in the bubble for 3 s.
 - **Find** (`#find`): `FIND ME!` in the bubble, the motor buzzes twice and pauses, the screen colors invert twice a second. A button press stops it and sends `found`; `#find 0` stops it from the app; after `FIND_MS` (60 s) it stops by itself and sends `find timeout`. Shakes are ignored while it runs.
-- **Power** (button in firmware; the battery switch on the back stays on): hold the button 3 s to turn off (display cut by Q2 on D7, System OFF, a few µA). Hold ~1 s to turn on; a short tap leaves it off. Plugging in USB also turns it on, so uploads work with the case closed. Waking is a reset: the scene starts over.
+- **Power** (button in firmware; the battery switch on the back stays on): hold the button 3 s to turn off (display cut by Q2 on D7, System OFF, a few µA). Hold ~1 s to turn on (3 s: [pairing mode](#pairing)); a short tap leaves it off. Plugging in USB also turns it on, so uploads work with the case closed. Waking is a reset: the scene starts over.
 - **Screen off:** no button for 20 s (pets: 30 s, 1 or 5 min, `#set screen`): the display goes dark (Q2 cut), BLE stays up. Motion never keeps it lit: a keychain moves all day, and in the pocket it kept the screen on. What wakes it (pets: `#set wake`, any of button / shake / lift; other scenes: the button): shake is the IMU's wake-up function over the shake threshold, lift its tilt function (> 35°), both latched and checked every dark loop (up to `DARK_WAIT_MS` late); either one also fires in a moving pocket. Dark, the board sleeps up to `DARK_WAIT_MS` (1 s) at a time, the button wakes it at once, the accelerometer drops to 26 Hz low power (the pedometer still counts; no shakes or petting while dark), and it asks the phone for slave latency (`BLE_DARK_LATENCY`), so the radio wakes ~every 240 ms instead of 30. The button or `#find` brings it back. A message or a ringing caller that came while dark buzzes and waits: the press that lights the screen shows it from the start instead of the clock (only the last one is kept; a call that ended is dropped). Turned off with the button, only the button turns it on (IMU unpowered in System OFF).
 - **Watchdog:** a frozen loop restarts the board after `WDT_S` (30 s). Keep it well above 10 s: it keeps running into the bootloader, which can't feed it while an upload erases the old app.
 - **Radio:** −4 dBm. Unconnected, it advertises every 20 ms for 30 s, then every 1 s.
@@ -23,14 +23,26 @@ Every scene behaves the same way (screens: [docs/mockups/device_screens.png](../
 - **Shake** (IMU): the scene reacts, `shake N (x.xx g)` is sent to the phone. Shakes are ignored for `MOTOR_MASK_MS` after the motor stops.
 - Serial monitor prints fps once a second.
 
+## Pairing
+
+The keychain has one owner phone, the one whose Bluetooth key (bond) it keeps. Only that phone gets through, over an encrypted link; any other is told `denied` and dropped. The old phone isn't needed to change owners:
+
+1. Turn the keychain off (hold 3 s), then hold the button again for 3 s. It comes on after ~1 s; at 3 s it buzzes and shows `Pairing`. One tap, or 2 minutes, ends pairing mode and nothing has changed.
+2. Tap **Pair** in the app on the new phone. The keychain shows the phone's name: **two taps accept it, one tap refuses**, no answer for 30 s refuses too. Taps from before the question don't count.
+3. Accepted: the old owner's key is deleted, the two pair (Android may ask once on the phone) and pairing mode is over.
+
+While pairing mode is on, the old owner is turned away too (`busy`), so that it can't take the only link. A keychain without an owner (new, or its flash erased) asks about any phone, also outside pairing mode. Uploading new firmware keeps the owner.
+
+The rules are in [`pairing.h`](firmware/pairing.h), plain C++ like the scenes. PC check: `g++ -std=c++17 -I firmware test/pairing_test.cpp -o /tmp/pairing_test && /tmp/pairing_test`. Bluefruit accepts Bluetooth pairing from anyone and would save the key over the owner's, so the sketch hangs up on it (`onBleEvent`) unless the button has just accepted that phone.
+
 ## Pets
 
 With `cat.h` or `pavi.h` the character lives on its own: stats, moods, day and night, a runner game, a music screen. Both have the same set of animations, each in its own way (below: cat / Pavi). Screens: [day and night](../../docs/mockups/pet_day_night.png), [animations](../../docs/mockups/pet_animations.png), [game](../../docs/mockups/pet_game.png); every animation as a clip: [preview](#preview).
 
 - **Stats** ([`pet.h`](firmware/pet.h)): fullness, happiness, energy, 0–100, kept on the board only to pick the animations (not shown anywhere). Fullness empties in 7 h (half as fast asleep), happiness in 16 h awake (twice as fast when starving), energy in 16 h awake and refills in 8 h of sleep. Messages and reactions +8 (once a minute), petting +5, 100 steps +1, a game up to +15 and −10 energy. The pet never dies.
 - **Mood**, first that holds: `sleep` (night window or energy < 10), `hungry` (< 25), `sad` (< 25), `tired` (< 25), `happy`. Asleep: curled up with z's / hugging her knees, the fairy dozing on her head. Hungry: by an empty bowl / plate. Sad: lies down / sits with her head down. Tired: yawns. Happy: now and then a butterfly (day) or a mouse / firefly (night) comes by and gets chased; every 10–25 s an idle trick: grooming or a tail chase / a wave, sitting with her feet tapping, or a twirl.
-- **Button:** tap = clock + cheer (after 300 ms); double tap = feed (after 300 ms with `pets.h`); triple tap (`pets.h`) = next character, its name in the bubble (eats from the bowl / an apple, or shakes the head when fullness > 90); hold until the 1 s buzz and release = runner game; hold 3 s = off.
-- **Music screen:** while the phone plays music (`#music`), the whole background turns into the character's own gradient (cat: peach to plum, Pavi: pink to violet), the title scrolls across the top and the character dances to a 120 bpm beat, notes rising. No buzz. It stays while the music plays; paused (`#music 0`) the title stays and the dancing stops for `MUSIC_PAUSE_MS` (60 s), then it's gone (also when the link drops). On it the button is a media key: tap = play/pause (`media toggle`), double tap = next track (`media next`); triple tap, hold and the 3 s off work as usual. A message or the clock shows over it for its time, find and the game end it, a shake is a hop and back to dancing. Asleep, the pet sleeps on.
+- **Button:** tap = clock + cheer (after 300 ms); double tap = feed (eats from the bowl / an apple, or shakes the head when fullness > 90); hold until the 1 s buzz and release = runner game; hold 3 s = off.
+- **Music screen:** while the phone plays music (`#music`), the whole background turns into the character's own gradient (cat: peach to plum, Pavi: pink to violet), the title scrolls across the top and the character dances to a 120 bpm beat, notes rising. No buzz. It stays while the music plays; paused (`#music 0`) the title stays and the dancing stops for `MUSIC_PAUSE_MS` (60 s), then it's gone (also when the link drops). On it the button is a media key: tap = play/pause (`media toggle`), double tap = next track (`media next`); hold and the 3 s off work as usual. A message or the clock shows over it for its time, find and the game end it, a shake is a hop and back to dancing. Asleep, the pet sleeps on.
 - **Runner game:** tap = jump over a flower pot, hold = high jump over a fence, stay down under birds (from 20 points). Score and best in the bubble; a new best buzzes 3 times. Each character keeps its own best (the app shows them and resets them). After a game over a press restarts, 10 s idle or a 3 s hold leaves (no power-off inside the game).
 - **Pavi's game** (instead of the runner): the travel road, seen from behind her. Tilt the keychain right / left = right / left lane, level = middle; the button isn't used. One hit and it's over, score = obstacles passed, faster every 5 points. Tilt axis and sign: `TILT_AXIS` / `TILT_SIGN` in `firmware.ino` (check on the device), thresholds `TILT_IN` / `TILT_OUT` in `pavi.h`.
 - **Nausicaa's game** (instead of the runner): an air fight on the Mehve, seen from above, the valley (fields, a river, woods) rolling under her. Tilt sets where she flies along the bottom (level = middle, `TILT_FULL` 0.5 g = the edge); the button fires, held = auto-fire. Every shot heats the gun (bar under her: green, amber, red); full heat jams it, blinking, until it has cooled all the way (~1.4 s). Planes from the top: Pejite gunships (red, weaving, ram you, 1 hit), Tolmekian armored corvettes (four wings, aimed shots, 3 hits, from 5 points), Bumblecrow transports (huge, 3-way spread, 8 hits, from 15 points). A bullet or a crash ends it; a downed plane scores its hits. Her shots end at the bubble's lower edge, so every fight is in view. Tunables at the game section of `nausicaa.h`.
@@ -67,6 +79,7 @@ Tunables at the top of `firmware.ino`:
 | `SHAKE_GAP_MS` | 400 | Minimum time between two shakes |
 | `MOTOR_MASK_MS` | 400 | Shake blackout after the motor stops. Use the value measured in bring-up T8. |
 | `ON_HOLD_MS` / `OFF_HOLD_MS` | 1000 / 3000 | Button hold to turn on / off |
+| `PAIR_HOLD_MS` | 3000 | Button held this long at power-on: pairing mode (its times: top of `pairing.h`) |
 | `IDLE_OFF_MS` | 20000 | Screen off after this long without the button (pets: `#set screen` instead) |
 | `DARK_WAIT_MS` | 1000 | Screen off: longest sleep between loops (the button wakes it sooner) |
 | `BLE_DARK_LATENCY` | 7 | Screen off: 30 ms connection events the radio may skip |
@@ -87,8 +100,11 @@ Stat rates and gains are at the top of [`pet.h`](firmware/pet.h), game physics a
 
 Plain UTF-8 text over Nordic UART. A message ends at a line break (the app sends one), or 150 ms after its last byte for senders without one, so a write split into 20-byte packets on a small MTU still arrives as one message. A message the board doesn't recognise as a command shows in the bubble, so plain text, and text that only looks like a command (`#1 fan`), keeps working.
 
+The first line on every connection is `#hello`; until the keychain answers `welcome`, any other line gets the phone dropped ([pairing](#pairing)).
+
 | Phone → keychain | Effect |
 | --- | --- |
+| `#hello <0\|1> <phone's name>` | Who's there; 1 = the phone has the keychain's key. Sent again if there's no answer (encryption can reset the subscription), and after Bluetooth pairing |
 | any text | Bubble (max 63 characters; Turkish letters folded to ASCII, other non-ASCII shows as `?`), buzz twice, cheer |
 | `#time <unix s> <utc offset min>` | Set the clock. The app sends it on every connect. |
 | `#find` / `#find 0` | Start / stop find |
@@ -109,13 +125,19 @@ Plain UTF-8 text over Nordic UART. A message ends at a line break (the app sends
 
 | Keychain → phone | When |
 | --- | --- |
+| `welcome` | The owner's phone, encrypted: everything else works from here |
+| `ask` | A new phone: its name is on the screen, waiting for the button |
+| `accepted` | Two taps: the phone starts Bluetooth pairing, then says `#hello 1` |
+| `refused` | One tap, no answer, or pairing didn't finish; dropped |
+| `denied` | Another phone's keychain, or an app without `#hello`; dropped |
+| `busy` | The owner's phone during pairing mode; dropped, may try again later |
 | `button N` | Button pressed (N counts since boot) |
 | `shake N (x.xx g)` | Shake detected |
 | `found` | Button pressed during find |
 | `media toggle` / `media next` | Pets: button tap / double tap on the music screen; the app plays/pauses or skips the playing session |
 | `find timeout` | Find stopped by itself after `FIND_MS` |
 | `stats <steps> <mood> <battery %>` | Pets: after `#time`, on `#stats`, after a feed, and once a minute if a value changed; battery -1 = on USB |
-| `settings vib=<0\|1> shake=<g> night=<from>-<to> screen=<s> wake=<bits> scene=<look> name=<cat>\|<pavi>\|<nausicaa>` | Pets: after `#time`, every `#set`, a triple tap and a new high score; one name per look in `pets.h` order (a single-scene build sends one) |
+| `settings vib=<0\|1> shake=<g> night=<from>-<to> screen=<s> wake=<bits> scene=<look> name=<cat>\|<pavi>\|<nausicaa>` | Pets: after `#time`, every `#set` and a new high score; one name per look in `pets.h` order (a single-scene build sends one) |
 | `fed` / `full` | Pets: answer to a feed (button or app) |
 | `best <cat>\|<pavi>\|...` | Pets: right after every `settings`; each look's high score in `pets.h` order (a single-scene build sends one) |
 | `game <score> best <best>` | Pets: game over |
