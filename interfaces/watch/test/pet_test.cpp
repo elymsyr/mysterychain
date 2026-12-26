@@ -108,10 +108,10 @@ int main() {
   using namespace pet;
   s = Saved();
   tick(3600, false);  // 1 h awake
-  assert(near(s.full, 70) && near(s.happy, 80 - 6.25f) && near(s.energy, 80 - 6.25f));
+  assert(near(s.full, 80 - 100 / FULL_H) && near(s.happy, 80 - 6.25f) && near(s.energy, 80 - 6.25f));
   s = Saved();
   tick(3600, true);  // 1 h asleep: half hunger, no sadness, energy back
-  assert(near(s.full, 75) && near(s.happy, 80) && near(s.energy, 92.5f));
+  assert(near(s.full, 80 - 50 / FULL_H) && near(s.happy, 80) && near(s.energy, 92.5f));
   s = Saved();
   s.full = 10;
   tick(3600, false);  // starving: happiness drops twice as fast
@@ -165,8 +165,8 @@ int main() {
   s = Saved();
   assert(canPlay() && gameOver(30) && best() == 30 && near(s.energy, 70) && near(s.happy, 90));
   assert(!gameOver(12) && best() == 30);
-  s.energy = 14;
-  assert(!canPlay());
+  s.energy = 0;
+  assert(canPlay());  // GAME_MIN 0: never too tired to play
 
 #ifdef PAVI
   // Pavi: level = middle lane = into the boulder, a tilt past TILT_IN = a side lane; 20 Hz frames at top speed don't

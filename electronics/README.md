@@ -106,7 +106,7 @@ Pins used on the board itself (Seeed Arduino variant):
 
 ## Motor driver
 
-D6 → 1 kΩ → BC337 base, 10 kΩ base to GND. Motor between 3V3 and the collector, emitter to GND. Diode across the motor with the **band (cathode) to 3V3**. 100 nF + 100 µF from 3V3 to GND, close to the motor.
+D6 → 1 kΩ → BC337 base, 10 kΩ base to GND. Motor between BAT+ and the collector, emitter to GND. Diode across the motor with the **band (cathode) to BAT+**. 100 nF + 100 µF from 3V3 to GND, close to the 3V3 node.
 
 - **BC337 legs:** flat face toward you, legs down: **C – B – E** (onsemi). Check your part with a diode test.
 - **Why 1 kΩ:** 220 Ω would pull ~12 mA from the pin; the nRF52840 standard drive is ~2 mA (~10 mA in high-drive). 1 kΩ gives ~2.5 mA base current, and BC337-25 (hFE ≥ 160) still carries the 120 mA start current.
@@ -127,9 +127,9 @@ D6 → 1 kΩ → BC337 base, 10 kΩ base to GND. Motor between 3V3 and the colle
 > **Never drive P0.14 HIGH.** P0.31 then sees the full battery voltage; its limit is 3.6 V and it can be damaged. The Seeed core drives it HIGH at boot, so every sketch sets it LOW first thing in `setup()`.
 
 - **Low battery:** below ~3.4 V without USB the firmware turns itself off (T10 does; the scenes get it with roadmap S2). The battery's PCM is the last line of defence.
-- **Firmware hangs:** peel the tape, SW2 off and on again. Without USB that is a full power cycle. (With USB in, SW2 doesn't stop it: unplug USB first, or open the cover and press the XIAO reset button with a SIM pin through the hole in the midframe.) A watchdog in the final firmware covers this too.
+- **Firmware hangs:** peel the tape, SW2 off and on again. Without USB that is a full power cycle. (With USB in, SW2 doesn't stop it: unplug USB first, or open the cover and press the XIAO reset button with a SIM pin through the hole in the midframe.) The firmware's watchdog also restarts a frozen board by itself after 30 s.
 - **Water got in:** SW2 off at once, unplug USB, open and dry it. With SW2 off nothing inside is live, so nothing corrodes from the battery.
-- A full cell is ~4.2 V. Never connect raw BAT+ to the display or motor; both run from 3V3.
+- A full cell is ~4.2 V. Never connect raw BAT+ to the display: it runs from 3V3. The motor is on BAT+, so drive it only with PWM: the firmware keeps it at ~2.7 V (`MOTOR_MV`).
 - If the battery swells, gets hot or smells, turn SW2 off, take it out and don't use it again. The 0.5 mm swelling allowance means a swollen battery will push on the cover.
 
 **Power budget** (estimates, not measured):

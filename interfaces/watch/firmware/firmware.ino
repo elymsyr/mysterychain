@@ -92,6 +92,8 @@ int8_t msgIcon = -1;  // the clock's weather icon (pet::Wx), -1 = none
 char track[64];      // pets: the phone's track ("" = none), shown on the music screen
 bool playing;        // ... and whether it plays; paused, the screen stays MUSIC_PAUSE_MS
 uint32_t trackT0, pausedT;
+bool dispOn;  // the screen has power, see displayOn()
+bool unseen;  // msg came from the phone while dark: the next wake shows it from the start, however late
 uint32_t msgT0, msgDur, buzzT0, buzzN, buzzOn = 120, buzzPer = 240;  // vibration: buzzN pulses, buzzOn ms on every buzzPer ms
 
 void buzz(uint32_t pulses, uint32_t on = 120, uint32_t per = 240) {  // find has its own pattern and always buzzes
@@ -205,7 +207,7 @@ void find(bool on) {
 #ifdef SCENE_PET
     if (scene::game.on) scene::gameStop();
 #endif
-    finding = true, findT0 = millis();
+    finding = true, findT0 = millis(), unseen = false;
     strcpy(msg, "FIND ME!");
     show(0);
     msgDur = FIND_MS;
@@ -283,7 +285,7 @@ void sendStats(bool force) {  // force: on connect and #stats; otherwise only wh
 }
 
 void sendSettings() {
-  char line[128];
+  char line[80 + sizeof pet::s.names];  // everything before the names is up to 76 characters
 #ifdef SCENE_PICK
   const char *look = scene::NAMES[scene::cur];
   const int looks = scene::COUNT;
@@ -449,7 +451,6 @@ bool doubleTap() {  // reading TAP_SRC clears the latch, so it is read every loo
   uint8_t v = 0;
   if (!imuOk || imu.readRegister(&v, LSM6DS3_ACC_GYRO_TAP_SRC) || !(v & 0x20)) return false;
   uint32_t t = millis();
-  Serial.printf("TAPDBG src=%02X ms=%lu\n", v, t);  // TAPDBG temp
   if (lastTap && t - lastTap < TAP_GAP_MS) return false;  // the same knock again: keep the first one's time
   if (lastTap && t - lastTap < SHAKE_WAIT_MS) return lastTap = 0, true;  // second single tap in time: double
   lastTap = t;
@@ -547,17 +548,19 @@ void receive(uint8_t *rx, int n) {
   } else if (!strcmp(s, "#heart")) {
     strcpy(msg, "\x03 \x03 \x03");  // font glyph 3 is a heart
     show(2, scene::NCOL);  // the heart entry
+    unseen = !dispOn;
 #ifdef SCENE_PET
     pet::message();
 #endif
   } else if (!strcmp(s, "#call 0")) {
-    msgDur = 0;
+    msgDur = 0, unseen = false;
     buzz(0);
   } else if (!strncmp(s, "#call ", 6)) {
     toAscii(rx + 6, n - 6, msg, sizeof msg);
     show(0);
     msgDur = CALL_MS;
     buzz(CALL_MS / 1000, 400, 1000);  // ring: 0.4 s every second
+    unseen = !dispOn;
   } else if (!strcmp(s, "#music 0")) {
     if (playing) playing = false, pausedT = millis();
   } else if (!strncmp(s, "#music ", 7)) {
@@ -585,6 +588,7 @@ void receive(uint8_t *rx, int n) {
   } else {
     toAscii(rx, n, msg, sizeof msg);
     show(2);
+    unseen = !dispOn;
 #ifdef SCENE_PET
     pet::message();
 #endif
@@ -654,10 +658,18 @@ void drawBubble(uint32_t now) {
 #endif
 }
 
+// Watchdog: a frozen loop restarts the board. Once started it runs through a soft reset into the bootloader too, which
+// can't feed it while an upload erases the old app (~10 s): keep it well above that.
+const uint32_t WDT_S = 30;
+void wdtFeed() { NRF_WDT->RR[0] = WDT_RR_RR_Reload; }
+void wdtStart() {
+  NRF_WDT->CONFIG = WDT_CONFIG_SLEEP_Msk;  // counts while the CPU sleeps too
+  NRF_WDT->CRV = WDT_S * 32768 - 1;
+  NRF_WDT->TASKS_START = 1;
+}
+
 // Power: daily on/off is the button (the battery switch on the back stays on). Hold the button OFF_HOLD_MS to turn off, about ON_HOLD_MS to turn on
 // (electronics/tests/t10_power). Off = display cut by Q2 + System OFF, a few uA; waking is a reset.
-bool dispOn;
-
 void displayOff() {  // display pins LOW first so they don't feed the display, then cut its power
   if (!dispOn) return;
   tft.fillScreen(0);  // goes dark even without Q2
@@ -769,7 +781,7 @@ void powerOff() {
   const uint8_t loads[] = {PIN_LSM6DS3TR_C_POWER, PIN_PDM_PWR};  // IMU and mic supplies
   for (uint8_t p : loads) pinMode(p, OUTPUT), digitalWrite(p, LOW);
   flashSleep();
-  while (digitalRead(BTN) == LOW) delay(10);  // System OFF with the button held = instant wake
+  while (digitalRead(BTN) == LOW) wdtFeed(), delay(10);  // System OFF with the button held = instant wake
   delay(50);
   detachInterrupt(BTN);  // only the System OFF wake sense on the button from here
   systemOff(BTN, LOW);
@@ -823,9 +835,11 @@ void setup() {
   Bluefruit.Advertising.setInterval(32, 1600);  // 20 ms for the first 30 s, then 1 s (was 152.5 ms): the phone reconnects within ~1 s
   Bluefruit.Advertising.start(0);
   while (digitalRead(BTN) == LOW) delay(10);  // the power-on hold is not a press
+  wdtStart();
 }
 
 void loop() {
+  wdtFeed();
   static uint32_t last = millis(), n = 0, t0 = last;
   uint32_t now = millis();
 #ifdef SCENE_PET
@@ -854,10 +868,10 @@ void loop() {
   static bool wasConn = false;
   if (bool(Bluefruit.connected()) != wasConn) {
     wasConn = !wasConn;
-    strcpy(msg, wasConn ? "connected" : "disconnected");
     if (wasConn && !dispOn) bleDark(true);
     if (!wasConn && playing) playing = false, pausedT = now;  // the phone can't say it stopped any more
-    show(1);
+    if (unseen) buzz(1);  // keep the message nobody has seen yet
+    else strcpy(msg, wasConn ? "connected" : "disconnected"), show(1);
   }
 
   static uint32_t presses = 0;
@@ -874,6 +888,7 @@ void loop() {
   static uint32_t downT = 0, tapT = 0;
   static uint8_t taps = 0;  // short presses in this run, each within TAP_WAIT_MS of the last
   static bool tapPending = false, consumed = false, longBuzzed = false;  // consumed: this press is used up
+  static bool reading = false;  // this press lights the screen for an unseen message: a short one is no tap
   if (pressed) {
     downT = now, longBuzzed = false, consumed = false;
     if (finding) {  // the press that ends a find is not a normal press
@@ -889,6 +904,7 @@ void loop() {
       buzz(1);
       if (tapPending) tapPending = false;  // the run goes on
       else taps = 0;
+      reading = unseen && wakeBy(WAKE_BTN);
     }
   }
   if (scene::game.on) scene::gameInput(btn == LOW && !consumed);
@@ -914,6 +930,7 @@ void loop() {
   if (released) {
     if (!consumed && !scene::game.on) {
       if (now - downT >= GAME_HOLD_MS) taps = 0, startGame();
+      else if (reading) taps = 0;
       else if (++taps >= MAX_TAPS) tapAction(taps), taps = 0;  // nothing longer to wait for
       else tapPending = true, tapT = now;
     }
@@ -924,7 +941,7 @@ void loop() {
     scene::game.ended = false;
     snprintf(line, sizeof line, "game %d best %u\n", scene::game.score, pet::best());
     tell(line);
-    if (scene::game.newBest) buzz(3), petSave();
+    if (scene::game.newBest) buzz(3), petSave(), sendSettings();  // with the new `best`
   }
   if (scene::game.buzz) buzz(scene::game.buzz), scene::game.buzz = 0;
   if (pet::palDirty) pet::palDirty = false, buildPal();
@@ -939,7 +956,7 @@ void loop() {
       tell(line);
       buzz(1);
       batT = now;
-      if (syncLocal) showClock();
+      if (syncLocal && !unseen) showClock();
     }
     scene::cheer();
   }
@@ -967,9 +984,7 @@ void loop() {
   static bool shakeWait = false;  // a shake detected at shakeT, counted SHAKE_DELAY later
 #ifdef SCENE_PET
   const uint32_t SHAKE_DELAY = SHAKE_WAIT_MS;
-  bool dt = doubleTap();
-  if (dt) Serial.printf("TAPDBG double still=%d find=%d btnAgo=%lu game=%d dark=%d\n", still, finding, now - btnT, scene::game.on, !dispOn);  // TAPDBG temp
-  if (dt && dispOn && still && !finding && now - btnT > TAP_GUARD_MS && !scene::game.on) {  // petting (dark: the IMU runs too slow for taps)
+  if (doubleTap() && dispOn && still && !finding && now - btnT > TAP_GUARD_MS && !scene::game.on) {  // petting (dark: the IMU runs too slow for taps)
     shakeWait = false;  // the "shake" was the tap
     scene::purr();
     pet::joy(pet::PET_JOY);
@@ -1003,6 +1018,7 @@ void loop() {
   } else if (!dispOn && now - activeT < idleMs()) {
     displayOn(), bleDark(false);
     if (imuOk) imuDark(false);
+    if (unseen) unseen = false, msgT0 = millis();
   }
   if (!dispOn) {
     xSemaphoreTake(wakeSem, pdMS_TO_TICKS(still && !finding ? DARK_WAIT_MS : 20));  // the motor runs: keep its pulses timed

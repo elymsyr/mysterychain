@@ -38,7 +38,7 @@ import kotlin.concurrent.thread
 // (Presence.kt); sticky, so Android restarts it if it's killed.
 // On every connect it sends #time and the weather (Weather.kt; again every hour while connected), and Bridge replays
 // the ringing call and the playing song. The board's lines go to the app while it's open (MainActivity's event
-// channel); the last stats and settings are kept for when it opens.
+// channel); the last stats, settings and best are kept for when it opens.
 // Protocol: interfaces/watch/README.md#protocol.
 @SuppressLint("MissingPermission") // start() checks BLUETOOTH_CONNECT; the service doesn't run without it
 class KeychainService : Service() {
@@ -103,7 +103,7 @@ class KeychainService : Service() {
     private val wxRefresh = Runnable { weather() }
     private val queue = ArrayDeque<String>() // one GATT write at a time
     private var busy = false
-    val kept = mutableMapOf<String, String>() // last stats/settings line, for the app when it opens; main thread only
+    val kept = mutableMapOf<String, String>() // last stats/settings/best line, for the app when it opens; main thread only
     private val bt get() = getSystemService(BluetoothManager::class.java).adapter
     private val notes by lazy { getSystemService(NotificationManager::class.java) }
 
@@ -300,7 +300,7 @@ class KeychainService : Service() {
             val lines = String(c.value).split('\n').map { it.trim() }.filter { it.isNotEmpty() } // one notify may hold several
             main.post {
                 for (t in lines) {
-                    if (t.startsWith("stats ") || t.startsWith("settings ")) kept[t.substringBefore(' ')] = t
+                    if (t.startsWith("stats ") || t.startsWith("settings ") || t.startsWith("best ")) kept[t.substringBefore(' ')] = t
                     if (t.startsWith("media ")) Bridge.live?.media(t.substring(6)) // the board's button on its music screen
                     sink?.success(mapOf("line" to t))
                 }
