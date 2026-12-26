@@ -1,0 +1,50 @@
+# Release APK of the mobile app (Android only): Actions > APK > a run > Artifacts > mysterychain-apk.
+# Runs when the app changes on main, or by hand ("Run workflow"). Signing secrets: interfaces/mobile-app/README.md.
+name: APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - interfaces/mobile-app/**
+      - .github/workflows/apk.yml
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: interfaces/mobile-app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0, pinned: it runs next to the signing key
+        with:
+          flutter-version: 3.44.6 # same as on the development PC
+          cache: true
+      - name: Signing key
+        env:
+          KEY_PROPERTIES: ${{ secrets.KEY_PROPERTIES }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEY_PROPERTIES" ] || [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::Signing secrets not set: this APK has a throwaway debug key and won't install over the app on the phone."
+            exit 0
+          fi
+          base64 -d <<< "$KEYSTORE_BASE64" > "$RUNNER_TEMP/release.jks"
+          printf '%s\nstoreFile=%s\n' "$KEY_PROPERTIES" "$RUNNER_TEMP/release.jks" > android/key.properties
+      - run: flutter build apk --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mysterychain-apk
+          path: interfaces/mobile-app/build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error

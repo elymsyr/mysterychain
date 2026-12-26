@@ -61,6 +61,17 @@ keyPassword=...
 
 Keep the keystore and its password backed up: an update signed with another key doesn't install over the app (uninstall first, which drops pairing and Notification access). Without `key.properties` the release build falls back to the debug key.
 
+### On GitHub
+
+[`apk.yml`](../../.github/workflows/apk.yml) builds the same release APK when the app changes on `main`, or by hand (*Actions → APK → Run workflow*). Download it from the run's *Artifacts* (`mysterychain-apk`, a zip). It signs with your key once these two secrets are set, from this folder:
+
+```bash
+grep -v '^storeFile=' android/key.properties | gh secret set KEY_PROPERTIES -R elymsyr/mysterychain
+base64 -w0 ~/.android/mysterychain-release.jks | gh secret set KEYSTORE_BASE64 -R elymsyr/mysterychain
+```
+
+Without them the APK gets a throwaway debug key, different in every run, and doesn't install over the app.
+
 ## First start
 
 1. Allow **Nearby devices** (and notifications, for the link's notification; location, approximate is enough, for the weather).
